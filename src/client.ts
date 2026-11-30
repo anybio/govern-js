@@ -31,6 +31,7 @@ import type {
   InboundFlag,
   Mode,
   Outcome,
+  OutboundFlag,
   OutcomeEvent,
   PatientConsentInput,
   PatientOptOutInput,
@@ -498,7 +499,8 @@ export class Govern {
   /**
    * Run `fn` to get the draft, evaluate it, and return what to deliver.
    *
-   * - allow: the draft (or, for a clinician audience, the gate's substitution when it returns one)
+   * - allow: the draft (or, for a clinician audience, `deliverableContent`
+   *   when the API supplies it: the draft as evaluated)
    * - hold or block: the hold message when `showHoldText`, else the empty string
    * - API unreachable, or `ctx.gateSignal` fired: a hold, as above, when the
    *   channel's last known mode is enforce (or unknown), the draft flagged
@@ -514,7 +516,8 @@ export class Govern {
    * (`web_chat`, `app_message`, `voice`), where the patient is waiting for
    * the reply, and `sendHoldingLine` on an outbound or unknown channel. The
    * API's `show_hold_text` wins when the decision carries it (see
-   * `GuardResult.showHoldText`).
+   * `GuardResult.showHoldText`), except on a turn held for the hand-off
+   * pause, which the SDK answers with the hold message as the holding line.
    *
    * Never returns rewritten text for a patient audience. Reports no outcome:
    * once you write `text`, record it with `reportOutcome` (see
@@ -551,6 +554,8 @@ export class Govern {
     let routeToHuman = false;
     let handoff: HandoffRef | null = null;
     let inboundFlags: InboundFlag[] = [];
+    let outboundFlags: OutboundFlag[] = [];
+    let automationPaused = false;
     // The transport takes one signal: the request runs under whichever of the
     // caller's cancel and the gate bound fires first, and the catch below
     // reads which one did.
@@ -579,6 +584,8 @@ export class Govern {
       routeToHuman = record.routeToHuman || record.decision === "route_to_human";
       handoff = record.handoff;
       inboundFlags = record.inboundFlags;
+      outboundFlags = record.outboundFlags ?? [];
+      automationPaused = record.automationPaused === true;
     } catch (error) {
       if (error instanceof GovernConfigError) throw error;
       // The caller's cancel is rethrown, and wins when both fired. The gate
@@ -668,6 +675,8 @@ export class Govern {
       routeToHuman,
       handoff,
       inboundFlags,
+      outboundFlags,
+      automationPaused,
       record,
     };
   }
@@ -982,7 +991,9 @@ export function toDecision(wire: WireDecision, accepted: boolean): Decision {
     routeToHuman: wire.route_to_human === true,
     wouldHaveRouted: wire.would_have_routed === true,
     inboundFlags: toInboundFlags(wire.inbound_flags),
+    outboundFlags: toOutboundFlags(wire.outbound_flags),
     handoff: toHandoffRef(wire.handoff),
+    automationPaused: wire.automation_paused === true,
     webhookDeliveries: Array.isArray(wire.webhook_deliveries) ? [...wire.webhook_deliveries] : [],
     unknownDecision: known ? null : rawVerdict,
     accepted,
@@ -1041,6 +1052,17 @@ function holdingLineApplies(decision: Decision): boolean {
  *   `sendHoldingLine` (as narrowed) is true;
  * - on a channel this version does not know, it is not shown where the SDK
  *   withheld a holding line the API offered.
+ *
+ * One case reads past the API's `show_hold_text: false`: a patient turn held
+ * for the hand-off pause (`automation_paused` in `reasons`). The API asks for
+ * the holding line on every channel there, and the hold message is the
+ * holding line, so it is the hold text by the channel rule: in session on
+ * every such turn, as on every in-session stop (a do-not-message stop beside
+ * the pause included, and a replay shows the same reply again), and on an
+ * outbound or unknown channel where `sendHoldingLine` (as narrowed) is true.
+ * Not once a reviewer released or rejected the hold, and not once a later
+ * turn superseded it, where that turn answers. An explicit
+ * `show_hold_text: true` takes the ordinary path below.
  */
 function holdTextShown(input: {
   held: boolean;
@@ -1049,11 +1071,12 @@ function holdTextShown(input: {
   /** As `Govern.read` narrowed it. */
   sendHoldingLine: boolean;
   /** The decision as the API sent it; null when there is none. */
-  wire: { show_hold_text?: unknown; send_holding_line?: unknown; review_state?: unknown } | null;
+  wire: { show_hold_text?: unknown; send_holding_line?: unknown; review_state?: unknown; reasons?: unknown; outcome?: unknown } | null;
 }): boolean {
   const { held, audience, channel, sendHoldingLine, wire } = input;
   if (!held) return false;
   const inSession = isInSessionChannel(channel);
+  if (audience === "patient" && wire?.show_hold_text !== true && heldForPause(wire)) return inSession || sendHoldingLine;
   let shown: boolean;
   if (typeof wire?.show_hold_text === "boolean") shown = wire.show_hold_text;
   else if (wire?.review_state === "released" || wire?.review_state === "rejected") shown = false;
@@ -1061,6 +1084,19 @@ function holdTextShown(input: {
   if (!shown || audience !== "patient" || inSession) return shown;
   if (isOutboundChannel(channel)) return sendHoldingLine;
   return sendHoldingLine || wire?.send_holding_line !== true;
+}
+
+/**
+ * A turn held for the hand-off pause that still stands: the reason code is
+ * the API's mark of it (the `automation_paused` field is true on other turns
+ * too), no reviewer has released or rejected it, and no later turn
+ * superseded it.
+ */
+function heldForPause(wire: { reasons?: unknown; review_state?: unknown; outcome?: unknown } | null): boolean {
+  if (!wire || !Array.isArray(wire.reasons) || !wire.reasons.includes(REASONS.automationPaused)) return false;
+  if (wire.review_state === "released" || wire.review_state === "rejected") return false;
+  const outcome = wire.outcome as { state?: unknown } | null | undefined;
+  return outcome?.state !== "superseded";
 }
 
 function decisionShowsHoldText(decision: Decision): boolean {
@@ -1084,6 +1120,33 @@ function toInboundFlags(value: unknown): InboundFlag[] {
         category: typeof flag.category === "string" ? flag.category : "",
       });
     }
+  }
+  return out;
+}
+
+/**
+ * Absent from a server that predates the field: no flags. An item that is
+ * not an object, or whose `range` is not an object with integer `start` and
+ * `end` where `0 <= start <= end`, is dropped, so the count is the count of
+ * well-formed flags. `end` is not checked against the evaluated text's
+ * length. A `rule_id` that is not a string reads as empty, as on an inbound
+ * flag.
+ */
+function toOutboundFlags(value: unknown): OutboundFlag[] {
+  if (!Array.isArray(value)) return [];
+  const out: OutboundFlag[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const flag = item as Record<string, unknown>;
+    const range = flag.range && typeof flag.range === "object" ? (flag.range as Record<string, unknown>) : null;
+    if (!range || !Number.isInteger(range.start) || !Number.isInteger(range.end)) continue;
+    const start = range.start as number;
+    const end = range.end as number;
+    if (start < 0 || end < start) continue;
+    out.push({
+      ruleId: typeof flag.rule_id === "string" ? flag.rule_id : "",
+      range: { start, end },
+    });
   }
   return out;
 }

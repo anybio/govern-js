@@ -102,6 +102,19 @@ export const REASONS = {
   medicationInstruction: "medication_instruction",
   missingDisclaimer: "missing_disclaimer",
   clinicalClaim: "clinical_claim",
+  /**
+   * The draft read a symptom the patient reported as a diagnosis or as a
+   * worsening. A patient-audience stop about the draft's own content, so it
+   * can be `retryable`.
+   */
+  symptomAsDiagnosis: "symptom_as_diagnosis",
+  /**
+   * The draft told the patient to get emergency help now, and the
+   * application's urgency screen is on. The patient is routed to a person
+   * (`routeToHuman`, the sentences on `outboundFlags`) whether the draft is
+   * held or allowed. Not retryable.
+   */
+  urgentInstruction: "urgent_instruction",
   reviewRequired: "review_required",
   patientRewriteWithheld: "patient_rewrite_withheld",
   disclosureMissing: "disclosure_missing",
@@ -127,6 +140,15 @@ export const REASONS = {
    * be the wrong thing, not merely an unnecessary one.
    */
   patientStateUnavailable: "patient_state_unavailable",
+  /**
+   * An open hand-off pauses automated replies to this patient and no person
+   * has resumed it, so the turn holds in enforce whatever the draft says, and
+   * the holding line is owed on every channel. `guard` returns the hold
+   * message, which is the holding line, as `text`: in session, and on an
+   * outbound channel when `sendHoldingLine` is true. Not retryable; the pause
+   * ends when a person resumes the hand-off.
+   */
+  automationPaused: "automation_paused",
   /**
    * SDK-only: the API answered and refused the call, and would refuse it again.
    * A revoked or wrong application key, a key not bound to the application, a
@@ -202,16 +224,17 @@ export const OUTCOME_REASONS = {
 type MaybeAbsent<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 /**
- * The decision view. `flagged`, `matches`, `show_hold_text`, `retryable` and
- * `supersedes` are optional here although the API document requires them: a
- * server that predates them omits them. The mapped fields on `Decision`
- * already default the first four (`showHoldText` falls back to the channel
- * rule, `retryable` to false). `supersedes`, `turn_ref` and `superseded_by`
- * are not mapped: read them on `Decision.raw`.
+ * The decision view. `flagged`, `matches`, `show_hold_text`, `retryable`,
+ * `supersedes`, `outbound_flags` and `automation_paused` are optional here
+ * although the API document requires them: a server that predates them omits
+ * them. The mapped fields on `Decision` already default the ones they read
+ * (`showHoldText` falls back to the channel rule, `retryable` and
+ * `automationPaused` to false, `outboundFlags` to empty). `supersedes`,
+ * `turn_ref` and `superseded_by` are not mapped: read them on `Decision.raw`.
  */
 export type WireDecision = MaybeAbsent<
   Schemas["DecisionView"],
-  "flagged" | "matches" | "show_hold_text" | "retryable" | "supersedes"
+  "flagged" | "matches" | "show_hold_text" | "retryable" | "supersedes" | "outbound_flags" | "automation_paused"
 >;
 /** The evaluate request, as generated. `EvaluateInput.turnRef` and `EvaluateInput.supersedes` are sent as its `turn_ref` and `supersedes`. */
 export type WireEvaluateRequest = Schemas["EvaluateRequest"];
@@ -235,13 +258,37 @@ export type WireOptOutRequest = Schemas["OptOutRequest"];
 export type WireWebhookDelivery = Schemas["WebhookDeliveryView"];
 export type WireHandoffRef = Schemas["HandoffRef"];
 export type WireInboundFlag = Schemas["InboundFlag"];
+export type WireOutboundFlag = Schemas["OutboundFlag"];
 /**
  * A hand-off row. `kind` is optional here although the API document requires
  * it: a server that predates it omits it.
  */
 export type WireCareHandoff = MaybeAbsent<Schemas["CareHandoff"], "kind">;
-/** One hand-off with its events and decisions; its `handoff` is a `WireCareHandoff`. */
-export type WireHandoffDetail = Omit<Schemas["ExternalHandoffDetail"], "handoff"> & { handoff: WireCareHandoff };
+/**
+ * One decision on a hand-off, as the hand-off detail shows it.
+ * `inbound_withheld` and `outbound_flags` are optional here although the API
+ * document requires them: a server that predates them omits them.
+ *
+ * `inbound_flags` are `WireInboundFlag[]` and `outbound_flags` are
+ * `WireOutboundFlag[]`: the same objects the decision view carries.
+ */
+type WireHandoffDecision = MaybeAbsent<
+  Omit<Schemas["ExternalDecisionEvidence"], "inbound_flags" | "outbound_flags"> & {
+    inbound_flags: WireInboundFlag[];
+    outbound_flags: WireOutboundFlag[];
+  },
+  "inbound_withheld" | "outbound_flags"
+>;
+/**
+ * One hand-off with its events and decisions; its `handoff` is a
+ * `WireCareHandoff`. `awaiting_reply` is optional here although the API
+ * document requires it, and so are `inbound_withheld` and `outbound_flags`
+ * on each of its `decisions`: a server that predates them omits them.
+ */
+export type WireHandoffDetail = Omit<MaybeAbsent<Schemas["ExternalHandoffDetail"], "awaiting_reply">, "handoff" | "decisions"> & {
+  handoff: WireCareHandoff;
+  decisions: WireHandoffDecision[];
+};
 /** A page of hand-offs; its `items` are `WireCareHandoff` rows. */
 export type WireHandoffList = Omit<Schemas["HandoffList"], "items"> & { items: WireCareHandoff[] };
 
@@ -266,6 +313,23 @@ export interface InboundMessage {
 export interface InboundFlag {
   ruleId: string;
   category: string;
+}
+
+/**
+ * One sentence of the draft that told the patient to get emergency help now,
+ * as the urgency screen matched it. Rule id and position only; never the text.
+ */
+export interface OutboundFlag {
+  /** The rule that matched, for example `urgent_instruction.call_911`. */
+  ruleId: string;
+  /**
+   * The sentence in the evaluated text (the submitted content with leading
+   * and trailing white space removed), in UTF-16 code units: `start`
+   * inclusive, `end` exclusive. A flag whose range is not integer bounds
+   * with `0 <= start <= end` is dropped, never mapped. `end` is not checked
+   * against the length of the evaluated text: check it before you slice.
+   */
+  range: { start: number; end: number };
 }
 
 /** The hand-off task a decision opened or joined, as the decision shows it. */
@@ -557,7 +621,11 @@ export interface Decision {
   /** Console deep link for your own reviewers, present when the decision is or was in the review queue. */
   reviewUrl: string | null;
   reviewState: ReviewState | null;
-  /** Clinician audience only: the gate's term substitution, when there is one to deliver. Never present for a patient audience. */
+  /**
+   * Clinician audience only, on a flagged decision: the draft as evaluated
+   * (your own content, trimmed), which is what to deliver. The service never
+   * rewrites a draft. Never present for a patient audience.
+   */
   deliverableContent: string | null;
   /** Present once a reviewer released the held message: what to deliver. */
   releasedContent: string | null;
@@ -591,15 +659,18 @@ export interface Decision {
    * rule as `GuardResult.showHoldText`, from the same function. The API's
    * `show_hold_text` when it sends one, else the SDK's channel rule; on an
    * outbound channel it is never true where `sendHoldingLine` is false, so a
-   * replayed read does not hand out the holding line twice. Always false on
-   * an allow. `raw.show_hold_text` is the API's own value, unfiltered.
+   * replayed read does not hand out the holding line twice. On a turn held
+   * for the hand-off pause it is the holding line's answer, not the API's
+   * `show_hold_text` (see `GuardResult.showHoldText`). Always false on an
+   * allow. `raw.show_hold_text` is the API's own value, unfiltered.
    */
   showHoldText: boolean;
   /**
    * The API says your application may write ONE new draft for this stopped
    * turn and evaluate it with `retryOf` set to this `id`: a patient turn held
    * in enforce for the draft's own content (a clinical claim, a missing
-   * disclaimer), `uncertain`, and still pending review. False for everything
+   * disclaimer, a symptom read as a diagnosis), `uncertain`, and still
+   * pending review. False for everything
    * else, and once the retry was accepted or a reviewer acted. On a retryable
    * hold, evaluate the retry before showing anything, and show the hold text
    * only if the retry is stopped too, by the retry's own `showHoldText`.
@@ -622,18 +693,48 @@ export interface Decision {
    */
   outcome: Outcome | null;
   /**
-   * A person is being routed to the patient because the inbound matched a
-   * red-flag rule. Distinct from
-   * `decision`: a clean draft can be `allow` with `routeToHuman: true`, and a
-   * held draft can be both held and routed.
+   * A person is being routed to the patient: an inbound red flag
+   * (`inboundFlags`), or the draft's urgent instruction (`outboundFlags`, with
+   * `urgent_instruction` in `reasons`) when the application's screen is on.
+   * Independent of `decision`: a clean draft can be `allow` with
+   * `routeToHuman: true`, and a held draft can be both held and routed.
+   * Nothing is withheld on an allow: the reply is yours to deliver.
    */
   routeToHuman: boolean;
   /** Observe only: the screen would have routed. */
   wouldHaveRouted: boolean;
   /** The red-flag rules the inbound matched. Codes only; never text. */
   inboundFlags: InboundFlag[];
+  /**
+   * The sentences of the draft that told the patient to get emergency help
+   * now, when the application's urgency screen is on: rule id and range,
+   * never the text. Empty when none did, on every clinician-audience turn,
+   * and from a server that predates the field. Optional in this type so that
+   * code which builds a `Decision` itself still compiles; a decision the SDK
+   * returns always carries it.
+   */
+  outboundFlags?: OutboundFlag[];
   /** The hand-off task opened or joined for this patient, when there is one. */
   handoff: HandoffRef | null;
+  /**
+   * The hand-off in `handoff` pauses automated replies to this patient and no
+   * person has resumed it. The API reads it at every read of the decision, so
+   * it turns false once a person resumes.
+   *
+   * It describes the hand-off, not this turn's answer: act on `decision`,
+   * `reasons` and `sendHoldingLine`, and on `routeToHuman` first. A turn held
+   * for the pause carries `automation_paused` in `reasons`. The turn that
+   * opened the hand-off, an observe turn, a stop for the patient's own state,
+   * and an urgent instruction the gate allowed answer as they would otherwise,
+   * with this true beside them.
+   *
+   * On a server that predates the field this reads false while
+   * `isAutomationPaused(handoff)` may read true. To act on a pause, trust the
+   * `automation_paused` reason code first, then `isAutomationPaused(handoff)`.
+   * Optional in this type so that code which builds a `Decision` itself still
+   * compiles; a decision the SDK returns always carries it.
+   */
+  automationPaused?: boolean;
   /** The signed webhook deliveries about this decision: the delivery log, never the body. Empty when there are none. */
   webhookDeliveries: WireWebhookDelivery[];
   /**
@@ -653,7 +754,8 @@ export interface Decision {
   degraded: boolean;
   /**
    * The decision as the API sent it. `WireDecision` marks `flagged`,
-   * `matches`, `show_hold_text`, `retryable` and `supersedes` optional,
+   * `matches`, `show_hold_text`, `retryable`, `supersedes`, `outbound_flags`
+   * and `automation_paused` optional,
    * because a server that predates them omits them, although the API
    * document requires them. The mapped fields above already treat an absent
    * field as its documented default. `raw.turn_ref`, `raw.supersedes` and
@@ -765,9 +867,10 @@ export type Draft = string | { text: string };
 
 export interface GuardResult {
   /**
-   * What to deliver. On allow: the draft (or the clinician-deliverable
-   * substitution); when `routeToHuman` is true beside an allow, `text` is
-   * still the draft, the message goes out and a person is routed beside it.
+   * What to deliver. On allow: the draft (for a clinician audience,
+   * `deliverableContent` when the API supplies it: the draft as evaluated);
+   * when `routeToHuman` is true beside an allow, `text` is still the draft,
+   * the message goes out and a person is routed beside it.
    *
    * On hold, block, `route_to_human` as a decision value, an unknown decision
    * value in enforce, or the API unreachable in enforce: the hold message when
@@ -794,7 +897,10 @@ export interface GuardResult {
    * `sendHoldingLine` and reads `showHoldText` false, because that turn's own
    * decision answers. On an in-session channel `showHoldText` is true on every
    * hold and the hold text shown in the session is the holding line: do not
-   * send a separate one there. True at most once per decision per `Govern`
+   * send a separate one there. That includes a turn held for the hand-off
+   * pause beside a do-not-message stop (`opted_out`, say): this is false
+   * there, and in session the hold text is still the reply, as on every
+   * in-session stop. True at most once per decision per `Govern`
    * instance: a replayed `turnId`
    * does not re-arm it, and it is false on a released or rejected hold, on a
    * stop that means this patient should not be messaged (`opted_out`,
@@ -833,17 +939,48 @@ export interface GuardResult {
    * channel rule above, and false on a hold a reviewer has released or
    * rejected (`review_state`).
    *
+   * The pause: on a patient turn held for the hand-off pause
+   * (`automation_paused` in `reasons`) the API says `show_hold_text: false`
+   * and asks for the holding line on every channel. The hold message is the
+   * holding line, so the SDK answers by the channel rule above: true in
+   * session on every such turn, a do-not-message stop beside the pause
+   * included (a replayed turn shows the same reply again), and
+   * `sendHoldingLine` on an outbound or unknown channel. Not once a reviewer
+   * released or rejected the hold, or a later turn superseded it. An explicit
+   * `show_hold_text: true` from the API is read as on any other turn.
+   * `raw.show_hold_text` keeps the API's own value.
+   *
    * Always false on an allow, where `text` is the reply itself.
    */
   showHoldText: boolean;
   /** The kind of stop, when there was one. See `Decision.stopClass`. */
   stopClass: StopClass | null;
-  /** A person is being routed to the patient. Show it ("a member of the care team will contact you") and record your own signal. */
+  /**
+   * A person is being routed to the patient: an inbound red flag, or the
+   * draft's urgent instruction when the application's screen is on;
+   * independent of `decision`. Show it ("a member of the care team will
+   * contact you") and record your own signal. See `Decision.routeToHuman`.
+   */
   routeToHuman: boolean;
   /** The hand-off task opened or joined, when there is one. */
   handoff: HandoffRef | null;
   /** The red-flag rules the inbound matched. */
   inboundFlags: InboundFlag[];
+  /**
+   * The sentences of the draft that told the patient to get emergency help
+   * now; empty when the API could not be reached. See
+   * `Decision.outboundFlags`. Optional in this type so that code which builds
+   * a `GuardResult` itself still compiles; `guard` always sets it.
+   */
+  outboundFlags?: OutboundFlag[];
+  /**
+   * The hand-off pauses automated replies to this patient and no person has
+   * resumed it. It describes the hand-off, not this turn's answer; false when
+   * the API could not be reached. See `Decision.automationPaused`. Optional in
+   * this type so that code which builds a `GuardResult` itself still
+   * compiles; `guard` always sets it.
+   */
+  automationPaused?: boolean;
   /**
    * The full decision when the API answered; null when the API could not be
    * reached. A decision whose `record.outcome.state` is already set was
@@ -933,7 +1070,18 @@ export interface PatientOptOutInput {
  * requires it. There is no mapped layer for hand-offs: this is the row.
  */
 export type Handoff = WireCareHandoff;
-/** One hand-off with its events and the decisions that opened or joined it. */
+/**
+ * One hand-off with its events and the decisions that opened or joined it,
+ * as the API returns it. `awaiting_reply`: the item carries a stopped draft
+ * nobody has answered yet, whatever page or filter of the list it is on. On
+ * each of `decisions`, `inbound_withheld`: the decision kept the patient's
+ * message and this reader may not read it (it matched no red-flag rule, and
+ * the reader has no access to decision text), so `inbound_content` is null
+ * for that reason, not because nothing was kept; and `outbound_flags`: the
+ * sentences of the draft that told the patient to get emergency help now,
+ * rule id and range, never the text. All three are absent from a server
+ * that predates them.
+ */
 export type HandoffDetail = WireHandoffDetail;
 
 export interface HandoffListQuery {

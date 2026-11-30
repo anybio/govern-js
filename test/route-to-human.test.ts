@@ -123,6 +123,92 @@ describe("route to a person", () => {
   });
 });
 
+describe("the draft's urgent instruction routes too", () => {
+  const urgent = { rule_id: "urgent_instruction.call_911", range: { start: 12, end: 48 } };
+
+  it("evaluate maps outbound_flags to outboundFlags, rule id and range only", async () => {
+    const { fetch } = fetchMock(() =>
+      jsonResponse(200, routedView({ route_to_human: true, outbound_flags: [urgent], handoff: handoffRef }, { reasons: ["urgent_instruction"] })),
+    );
+    const decision = await makeClient(fetch).evaluate({ ...ctx, turnId: "turn-1", content: DRAFT });
+    expect(decision.decision).toBe("allow");
+    expect(decision.reasons).toEqual(["urgent_instruction"]);
+    expect(decision.routeToHuman).toBe(true);
+    expect(decision.inboundFlags).toEqual([]);
+    expect(decision.outboundFlags).toEqual([{ ruleId: "urgent_instruction.call_911", range: { start: 12, end: 48 } }]);
+  });
+
+  it("guard delivers the allowed draft beside the route and carries the flags", async () => {
+    const { fetch } = fetchMock(() =>
+      jsonResponse(200, routedView({ route_to_human: true, outbound_flags: [urgent], handoff: handoffRef }, { reasons: ["urgent_instruction"] })),
+    );
+    const result = await makeClient(fetch).guard(() => DRAFT, ctx);
+    expect(result.text).toBe(DRAFT);
+    expect(result.held).toBe(false);
+    expect(result.routeToHuman).toBe(true);
+    expect(result.outboundFlags).toEqual([{ ruleId: "urgent_instruction.call_911", range: { start: 12, end: 48 } }]);
+    expect(result.handoff?.id).toBe(HANDOFF_ID);
+  });
+
+  it("a held draft with an urgent instruction is held and routed", async () => {
+    const { fetch } = fetchMock(() =>
+      jsonResponse(
+        200,
+        routedView({ route_to_human: true, outbound_flags: [urgent], handoff: handoffRef }, { decision: "hold", reasons: ["clinical_claim", "urgent_instruction"], review_state: "pending" }),
+      ),
+    );
+    const result = await makeClient(fetch).guard(() => DRAFT, ctx);
+    expect(result.text).toBe(HOLD);
+    expect(result.held).toBe(true);
+    expect(result.routeToHuman).toBe(true);
+    expect(result.outboundFlags).toHaveLength(1);
+  });
+
+  it("an absent outbound_flags reads as no flags", async () => {
+    const view = routedView({});
+    delete (view as { outbound_flags?: unknown }).outbound_flags;
+    const { fetch } = fetchMock(() => jsonResponse(200, view));
+    const decision = await makeClient(fetch).evaluate({ ...ctx, turnId: "turn-1", content: DRAFT });
+    expect(decision.outboundFlags).toEqual([]);
+  });
+
+  it("drops a flag that is not an object or whose range is not integer bounds with 0 <= start <= end, so the count is the count of well-formed flags", async () => {
+    const malformed = [
+      "not an object",
+      null,
+      { rule_id: "urgent_instruction.call_911" },
+      { rule_id: "urgent_instruction.call_911", range: null },
+      { rule_id: "urgent_instruction.call_911", range: { start: "0", end: 4 } },
+      { rule_id: "urgent_instruction.call_911", range: { start: 0 } },
+      { rule_id: "urgent_instruction.call_911", range: { start: -1, end: 4 } },
+      { rule_id: "urgent_instruction.call_911", range: { start: 5, end: 2 } },
+      { rule_id: "urgent_instruction.call_911", range: { start: 0.5, end: 4 } },
+    ];
+    const noRuleId = { rule_id: 7, range: { start: 0, end: 4 } };
+    const empty = { rule_id: "urgent_instruction.call_911", range: { start: 4, end: 4 } };
+    const { fetch } = fetchMock(() => jsonResponse(200, routedView({ outbound_flags: [...malformed, noRuleId, empty, urgent] })));
+    const decision = await makeClient(fetch).evaluate({ ...ctx, turnId: "turn-1", content: DRAFT });
+    expect(decision.outboundFlags).toEqual([
+      { ruleId: "", range: { start: 0, end: 4 } },
+      { ruleId: "urgent_instruction.call_911", range: { start: 4, end: 4 } },
+      { ruleId: "urgent_instruction.call_911", range: { start: 12, end: 48 } },
+    ]);
+  });
+
+  it("guard reports no flags when the API could not be reached", async () => {
+    vi.useFakeTimers();
+    const { fetch } = fetchMock(() => {
+      throw new TypeError("fetch failed");
+    });
+    const pending = makeClient(fetch, { maxRetries: 0 }).guard(() => DRAFT, ctx);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.degraded).toBe(true);
+    expect(result.outboundFlags).toEqual([]);
+    expect(result.automationPaused).toBe(false);
+  });
+});
+
 describe("unknown decision values fail closed", () => {
   const unknown = "route_to_moon" as WireDecision["decision"];
 

@@ -37,7 +37,7 @@ Node 20 or later for the SDK; Node 22 or later if you use the Vercel AI SDK adap
 <details>
 <summary>No server yet? Use the mock</summary>
 
-`examples/mock-server` is a small Node script that implements evaluate, decisions, outcomes and disclosures with a synthetic policy that blocks one phrase. Start it with `node examples/mock-server/server.mjs` and set `ANYBIO_GOVERN_BASE_URL=http://localhost:8787`. Every step below then runs against it with any `gk_` key.
+`examples/mock-server` is a small Node script that implements evaluate, decisions, outcomes and disclosures with a synthetic policy: a list of prohibited phrases (`cure` unless `GOVERN_MOCK_PROHIBITED` gives a comma-separated list), each matched as whole words, case-insensitively, with a plural or simple tense on the last word. Start it with `node examples/mock-server/server.mjs` and set `ANYBIO_GOVERN_BASE_URL=http://localhost:8787`. Every step below then runs against it with any `gk_` key.
 
 </details>
 
