@@ -142,10 +142,10 @@ const message = await gated.invoke(messages, {
 | `mode` | `observe` or `enforce` (or `off`). |
 | `status` | `pending` (observe, evaluated off the request path), `decided`, `unavailable`, `not_evaluated`. |
 | `wouldHave` | Observe only: the raw gate decision (`allow`, `flag`, `block_and_review`, `policy_missing`) or `unavailable`. Decisions recorded before `flag` replaced `rewrite` keep `rewrite`. |
-| `reasons` | Codes, safe to log, never patient text. The gate's: `prohibited_claim`, `medication_instruction`, `missing_disclaimer`, `clinical_claim`, `review_required`, `patient_rewrite_withheld`, `rewritten`, `held_for_review`, `disclosure_missing`, `policy_missing`, `not_evaluated`, `gate_unavailable`. The patient's state, checked before the gate: `opted_out`, `consent_missing`, `consent_revoked`, `frequency_cap`, and `patient_state_unavailable` (always beside `gate_unavailable`) when that state could not be read. And the three only the SDK adds: `unknown_decision`, `client_misconfigured` when the API refused the call, and `turn_conflict` when it refused the turn with 409. `REASONS` exports the set. |
+| `reasons` | Codes, safe to log, never patient text. The gate's: `prohibited_claim`, `medication_instruction`, `missing_disclaimer`, `clinical_claim`, `symptom_as_diagnosis`, `urgent_instruction`, `review_required`, `patient_rewrite_withheld`, `rewritten`, `held_for_review`, `disclosure_missing`, `policy_missing`, `not_evaluated`, `gate_unavailable`. The patient's state, checked before the gate: `opted_out`, `consent_missing`, `consent_revoked`, `frequency_cap`, and `patient_state_unavailable` (always beside `gate_unavailable`) when that state could not be read. The hand-off pause: `automation_paused`. See [what to do](#what-to-do-for-three-reasons) for `symptom_as_diagnosis`, `urgent_instruction` and `automation_paused`. And the three only the SDK adds: `unknown_decision`, `client_misconfigured` when the API refused the call, and `turn_conflict` when it refused the turn with 409. `REASONS` exports the set. |
 | `disclosureRequired` | The policy demands the AI-identity disclosure and none is on record for the conversation. |
 | `reviewUrl`, `reviewState` | The console deep link and `pending` / `released` / `rejected`, when the decision is in the review queue. |
-| `deliverableContent` | Clinician audience only: the gate's term substitution to deliver. Never present for a patient audience, whatever the server sends. |
+| `deliverableContent` | Clinician audience only, on a flagged decision: the draft as evaluated (your own content, trimmed), which is what to deliver. The service never rewrites a draft. Never present for a patient audience, whatever the server sends. |
 | `releasedContent` | Present once a reviewer released the held message: what to deliver. |
 | `stopClass` | What kind of stop a stopped draft is: `never_sendable` (a deterministic rule matched the message itself, a prohibited claim or the medication-instruction floor; no reviewer can release it) or `uncertain` (held because nobody has read it yet; a reviewer can release it). In observe it describes the stop that would have been. Null when nothing was stopped. |
 | `sendHoldingLine` | Send your holding line now. True at most once per decision id per `Govern` instance; see [the holding line](#the-holding-line). |
@@ -154,16 +154,26 @@ const message = await gated.invoke(messages, {
 | `retryOf` | The decision this turn retried, when it was a retry. |
 | `model`, `modelVersion` | The model and version you named for this turn, as recorded. Null when none was sent. |
 | `outcome` | What became of the reply: `{ state, events }`, null until the first event. See [outcomes](#outcomes). |
-| `routeToHuman` | A person is being routed to the patient because the inbound matched a red-flag rule. Distinct from `decision`: a clean draft can be `allow` with `routeToHuman: true`. |
+| `routeToHuman` | A person is being routed to the patient: an inbound red flag (`inboundFlags`), or the draft's urgent instruction (`outboundFlags`, with `urgent_instruction` in `reasons`) when the application's screen is on. Independent of `decision`: a clean draft can be `allow` with `routeToHuman: true`. |
 | `handoff` | The hand-off task opened or joined (`id`, `state`, `version`, `queueLabel`, due times, `pausesAutomation`, `automationResumedAt`), when there is one. See [route to a person](#route-to-a-person) for whether it pauses automation. |
+| `automationPaused` | The hand-off pauses automated replies to this patient and no person has resumed it. It describes the hand-off, not this turn's answer: a turn held for the pause carries `automation_paused` in `reasons`. False from a server that predates the field, where `isAutomationPaused(handoff)` may read true. |
 | `inboundFlags` | The red-flag rules the inbound matched: rule id and category, never text. |
+| `outboundFlags` | The sentences of the draft that told the patient to get emergency help now: rule id and range in the evaluated text, never text. Empty when none did. |
 | `webhookDeliveries` | The signed webhook deliveries about this decision: the delivery log (event, status, attempts), never the body. |
 | `unknownDecision` | Set when the server sent a decision value this SDK version does not know; `decision` was then normalised fail closed and `degraded` is true. |
 | `raw` | The wire object, typed from the OpenAPI document. |
 
+### What to do for three reasons
+
+| Reason | Retryable | Audience | What to do |
+|---|---|---|---|
+| `symptom_as_diagnosis` | When `retryable` is true | Patient | The draft read a symptom the patient reported as a diagnosis or as a worsening. Write one new draft with the reason in your model's instructions and evaluate it with `retryOf`; show the hold text only if the retry is stopped too. |
+| `urgent_instruction` | No | Patient | The draft told the patient to get emergency help now, and the application's urgency screen is on. `routeToHuman` is true and `outboundFlags` names the sentences, whether the draft is held or allowed: deliver `text` as on any turn, and tell the patient a person will contact them. |
+| `automation_paused` | No | Patient | An open hand-off pauses automated replies to this patient and no person has resumed it, so the turn holds in enforce whatever the draft says. The holding line is owed on every channel, and `text` is the hold message, which is your holding line: deliver `text` as on any hold (see [in-session and outbound channels](#in-session-and-outbound-channels)). The pause ends when a person resumes the hand-off. |
+
 A flag for a patient audience is a hold: the message goes to a person, and the SDK never receives rewritten text to send. For a clinician audience `guard` returns `deliverableContent` in place of the draft when the API supplies one.
 
-`guard` returns a `GuardResult`: `text`, `decisionId`, `decision`, `mode`, `degraded`, `reasons`, `held`, `sendHoldingLine`, `showHoldText`, `stopClass`, `routeToHuman`, `handoff`, `inboundFlags` and `record`. It reports no outcome itself: record what you wrote with `reportOutcome` (see [outcomes](#outcomes)).
+`guard` returns a `GuardResult`: `text`, `decisionId`, `decision`, `mode`, `degraded`, `reasons`, `held`, `sendHoldingLine`, `showHoldText`, `stopClass`, `routeToHuman`, `handoff`, `inboundFlags`, `outboundFlags`, `automationPaused` and `record`. It reports no outcome itself: record what you wrote with `reportOutcome` (see [outcomes](#outcomes)).
 
 On an allow, `text` is the reply. On a hold, `showHoldText` says whether `text` is the hold message to show or send now; when it is false, `text` is the empty string, the one value `guard` uses for "send nothing". Deliver `text` when it is not empty and nothing otherwise, on every channel. For a patient audience, which of the two a hold gets depends on the channel: see [in-session and outbound channels](#in-session-and-outbound-channels). A clinician-audience hold always gets the hold message.
 
@@ -188,6 +198,7 @@ if (reply.text !== "") await sendSms(patient.phone, reply.text);
 ```
 
 - It is true on a patient-audience `hold` or `block`, including the fail-closed hold with `gate_unavailable` alone.
+- It is true on a turn held for the hand-off pause (`automation_paused`), on every channel, and `text` is the holding line there although the API's `show_hold_text` is false: see [in-session and outbound channels](#in-session-and-outbound-channels). Beside a do-not-message stop it is false, as on that stop alone, and only an in-session channel shows the hold text.
 - It is false when another message would be the wrong thing, not merely an unnecessary one: `opted_out`, `consent_missing`, `consent_revoked` and `frequency_cap` stop the turn because this patient should not be messaged, and `patient_state_unavailable` means none of that could be checked. It is false in observe, where nothing was stopped, and once a reviewer has released or rejected the hold.
 - It is false when the SDK could not reach the API at all. That hold is the SDK's own fail-closed answer, and no patient state was read for it, which is the `patient_state_unavailable` case.
 
@@ -203,13 +214,15 @@ The in-session set is `web_chat`, `app_message` and `voice`. The outbound set is
 
 | Channel | On any hold or block | `showHoldText` | `text` |
 |---|---|---|---|
-| In-session: `web_chat`, `app_message`, `voice` | The patient is in the session and waiting for the reply: in the chat or the app thread they opened, or on the line in a call, whoever dialed. The hold message is the reply there. | True on every stop no reviewer has released or rejected, including the fail-closed hold when the API cannot be reached, `patient_state_unavailable`, and the do-not-message stops | The hold message |
+| In-session: `web_chat`, `app_message`, `voice` | The patient is in the session and waiting for the reply: in the chat or the app thread they opened, or on the line in a call, whoever dialed. The hold message is the reply there. | True on every stop no reviewer has released or rejected, including the fail-closed hold when the API cannot be reached, `patient_state_unavailable`, the do-not-message stops, and a turn held for the hand-off pause (a do-not-message stop beside it included) | The hold message |
 | Outbound: `sms`, `email` | Each message is a new contact. A message goes out only when the API says a holding line is owed | `sendHoldingLine` | The hold message when true, `""` when false |
 | Any other value | Treated as outbound: fail closed | `sendHoldingLine` | As outbound |
 
 This split is about replying inside a channel that is already open, and it is not the consent split: `voice` requires a consent by default, because an unsolicited call is a new contact, and it is in-session here, because a turn in a connected call is not one.
 
 **The API's answer wins.** A current API states the same rule on every decision as `show_hold_text`, and `guard` and `Decision.showHoldText` follow it when it is there. It says false where the table alone cannot see why: once a reviewer has released or rejected the hold (`releasedContent` is the reply, or a person decided the turn), on a stopped turn once the API has accepted a retry of it or a turn that supersedes it (that turn's own decision answers), and on a decision the API can no longer read. That replaced turn is the one case where an outbound channel's `showHoldText` and `sendHoldingLine` differ: it keeps `sendHoldingLine` and reads `showHoldText` false. The API can also say true on a channel value this version does not know, when it knows that channel to be in-session. Two limits stay with the SDK whichever answered: on `sms` and `email` the hold text is the holding line, so it is never shown where `sendHoldingLine` is false, and on a channel this version does not know it is not shown where the SDK withheld a holding line the API offered. A server that predates the field gets the table above, except that a hold a reviewer has released or rejected shows nothing there either: the SDK reads the review state.
+
+**The hand-off pause.** On a patient turn held for the hand-off pause (`automation_paused` in `reasons`), the API says `show_hold_text: false` and asks for your holding line on every channel. The hold message is the holding line, so the SDK hands it over as `text` by the table above: in session on every such turn, a do-not-message stop beside the pause included (there `sendHoldingLine` is false, and the hold text is the reply as on every in-session stop), so a replayed turn shows the same reply again, and on an outbound channel when `sendHoldingLine` is true. `showHoldText` is true wherever it does, and `raw.show_hold_text` keeps the API's own value. It does not once a reviewer has released or rejected the hold, or once a later turn has superseded it.
 
 The one-per-decision rule above is the holding line's. Showing the hold message in session is a reply in the conversation, not a holding-line send, so a replayed turn shows it again: it is the same reply. On an outbound channel the hold text is the holding line, so a replayed turn shows nothing. `sendHoldingLine` is still reported beside an in-session hold for a caller that also sends the holding line somewhere else; in the session itself, the hold text is the one reply, so do not send a second one there.
 
@@ -293,6 +306,8 @@ if (result.routeToHuman) {
 
 Routing is distinct from the outbound decision. A clean draft is `allow` with `routeToHuman: true`: the draft goes out and a person is routed beside it. A draft the policy holds is `hold` with `routeToHuman: true`: `text` follows `showHoldText` as on any hold, and a person is routed. In observe mode the record carries `wouldHaveRouted` instead. A replay of the same `turnId` returns the same decision and opens no second task; one open task exists per patient.
 
+The draft is screened too when the application's urgency screen is on: a patient-bound draft that tells the patient to get emergency help now routes the patient to a person, with `routeToHuman: true` and `urgent_instruction` in `reasons`. `outboundFlags` names each matched sentence by rule id and its range in the evaluated text, never its text, as `inboundFlags` names the inbound's rules. The rest of the policy still decides whether the draft is held or allowed.
+
 **A hand-off that a person owns does not always pause automation.** Every hand-off says whether it also pauses automated messaging to the patient while a person works it: `pausesAutomation` on `HandoffRef` (as on `decision.handoff` and `result.handoff`), `pauses_automation` on a wire hand-off row and on hand-off webhook events. A red flag, an exhausted budget, a missing policy, an unknown wire outcome and the route-to-human path all pause; an item that only owes the patient a reply does not. Automation is paused while `pausesAutomation` is true and `automationResumedAt` is null; a null `automationResumedAt` alone says only that a person owns the item. `isAutomationPaused(handoff)` applies exactly that rule to a `HandoffRef` or a wire row, so read it, not `automationResumedAt` alone, before sending anything automated to that patient:
 
 ```ts
@@ -301,9 +316,11 @@ if (isAutomationPaused(result.handoff)) {
 }
 ```
 
+The decision also carries the API's own answer as `automationPaused`: true while the hand-off in `handoff` pauses this patient, on an allowed turn as on a held one, because it describes the hand-off and not this turn's answer. In enforce, a turn held for the pause carries `automation_paused` in `reasons`, and `text` is your holding line (see [in-session and outbound channels](#in-session-and-outbound-channels)). A server that predates the field answers false while `isAutomationPaused(handoff)` may answer true: trust the `automation_paused` reason first, then `isAutomationPaused(handoff)`.
+
 The pause survives resolution: it ends only when a person releases it (`resume`, or `resolve` with `resumeAutomation: true`), which sets `automationResumedAt` and sends `handoff.resumed`. A server that predates `pauses_automation` reads as paused while not resumed, which is what every open hand-off meant then.
 
-The task itself is on `govern.handoffs`: `list(query)` and `get(id)` work with the application key and see only this application's hand-offs. `claim`, `contactAttempt`, `resolve` and `resume` take `expectedVersion` (the version you last read; a stale one is refused with `GovernConflictError`) and are staff actions: the API refuses an application key on them with 403, so they are here for a server that presents a staff credential. Actions are never retried. `list` also returns `awaitingReply`: the ids of the hand-offs on the page that carry a stopped draft nobody has answered yet. A patient has one open item, so a stop joins whatever the patient already has, and the item keeps the reason it was opened for; `awaitingReply` says what it now also owes.
+The task itself is on `govern.handoffs`: `list(query)` and `get(id)` work with the application key and see only this application's hand-offs. `claim`, `contactAttempt`, `resolve` and `resume` take `expectedVersion` (the version you last read; a stale one is refused with `GovernConflictError`) and are staff actions: the API refuses an application key on them with 403, so they are here for a server that presents a staff credential. Actions are never retried. `list` also returns `awaitingReply`: the ids of the hand-offs on the page that carry a stopped draft nobody has answered yet. A patient has one open item, so a stop joins whatever the patient already has, and the item keeps the reason it was opened for; `awaitingReply` says what it now also owes. `get(id)` returns the hand-off as the API sends it: `awaiting_reply` says whether that item still owes a reply, and on each of its `decisions`, `inbound_withheld` says the patient's message was kept but this reader may not read it (`inbound_content` is null for that reason, not because nothing was kept), and `outbound_flags` lists the draft's urgent sentences.
 
 ## Consent, opt-out and the frequency cap
 
@@ -447,8 +464,8 @@ Every Govern surface the API exposes. The types are generated from `spec/openapi
 | `recordPatientConsent`, `recordPatientOptOut`, `getPatientState` | The patient's state the gate checks first |
 | `submitTranscripts`, `getTranscriptJob`, `getTranscriptJobTurns` | Observe-only ingest of past conversations |
 | `handleWebhook`, `verifyWebhookSignature`, `listWebhookDeliveries` | Signed delivery of hold and hand-off resolution |
-| `inbound` on `evaluate` and `guard`; `routeToHuman`, `handoff`, `inboundFlags`, `wouldHaveRouted`; `govern.handoffs.*` | The red-flag screen and the hand-off on your team (the four hand-off actions need a staff credential) |
-| `pausesAutomation` on hand-offs, `isAutomationPaused`, `awaitingReply` on `govern.handoffs.list` | Whether a hand-off pauses automated messaging to the patient, and which items still owe a reply |
+| `inbound` on `evaluate` and `guard`; `routeToHuman`, `handoff`, `inboundFlags`, `outboundFlags`, `wouldHaveRouted`; `govern.handoffs.*` | The red-flag screen, the urgency screen on the draft, and the hand-off on your team (the four hand-off actions need a staff credential) |
+| `automationPaused` on decisions, `pausesAutomation` on hand-offs, `isAutomationPaused`, `awaitingReply` on `govern.handoffs.list` | Whether a hand-off pauses automated messaging to the patient, and which items still owe a reply |
 
 ## Maintainers
 

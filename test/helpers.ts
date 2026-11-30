@@ -164,7 +164,9 @@ export function decisionView(overrides: Partial<WireDecision> = {}): WireDecisio
     route_to_human: false,
     would_have_routed: false,
     inbound_flags: [],
+    outbound_flags: [],
     handoff: null,
+    automation_paused: false,
     webhook_deliveries: [],
     ...overrides,
   };

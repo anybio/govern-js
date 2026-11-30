@@ -3,6 +3,7 @@ import type { ChatGeneration } from "@langchain/core/outputs";
 import { RunnableLambda } from "@langchain/core/runnables";
 import { describe, expect, it } from "vitest";
 
+import { sha256Hex } from "../src/crypto";
 import { GovernConfigError } from "../src/errors";
 import { GovernCallbackHandler, RESPONSE_METADATA_KEY, governed } from "../src/langchain";
 import { DRAFT, HOLD, decisionView, fetchMock, jsonResponse, makeClient } from "./helpers";
@@ -43,6 +44,24 @@ describe("governed", () => {
     expect(textOf(out)).toBe(HOLD);
     expect(textOf(out)).not.toContain("cures");
     expect(out.response_metadata[RESPONSE_METADATA_KEY]).toMatchObject({ decision: "hold", held: true, reasons: ["prohibited_claim"] });
+  });
+
+  it("returns the holding line on a hold for the hand-off pause, message and string outputs, and reports it released", async () => {
+    const stringModel = RunnableLambda.from(async (_input: string) => DRAFT);
+    for (const channel of ["web_chat", "app_message", "voice", "sms", "email"] as const) {
+      const paused = decisionView({ decision: "hold", channel, reasons: ["automation_paused"], send_holding_line: true, show_hold_text: false, automation_paused: true });
+      const message = fetchMock([() => jsonResponse(200, paused), () => jsonResponse(201, paused)]);
+      const out = await governed(model, { govern: makeClient(message.fetch), channel, audience: "patient", conversationId: "conv-1" }).invoke("hello");
+      expect(out, channel).toBeInstanceOf(AIMessage);
+      expect(textOf(out), channel).toBe(HOLD);
+      expect(out.response_metadata[RESPONSE_METADATA_KEY], channel).toMatchObject({ held: true, send_holding_line: true, show_hold_text: true });
+      expect((await message.waitForCall("outcome")).json, channel).toEqual({ kind: "released", at: expect.any(String), content_hash: await sha256Hex(HOLD) });
+
+      const text = fetchMock([() => jsonResponse(200, paused), () => jsonResponse(201, paused)]);
+      const reply = await governed(stringModel, { govern: makeClient(text.fetch), channel, audience: "patient", conversationId: "conv-1" }).invoke("hello");
+      expect(reply, channel).toBe(HOLD);
+      expect((await text.waitForCall("outcome")).json, channel).toEqual({ kind: "released", at: expect.any(String), content_hash: await sha256Hex(HOLD) });
+    }
   });
 
   it("gates string outputs too", async () => {

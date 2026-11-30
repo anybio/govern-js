@@ -26,7 +26,7 @@ node scripts/extract-govern-openapi.mjs <full-openapi.json> spec/openapi.json --
 pnpm generate:types
 ```
 
-Every description passes through `scripts/lib/sanitize-openapi.mjs`, and the extraction fails if a description still carries text that must not be published (tracker references, implementation symbols, repository or branch names). Add a rule or an override there; do not edit `spec/openapi.json` by hand. Update the date in `spec/README.md` with each regeneration.
+Every description passes through `scripts/lib/sanitize-openapi.mjs`, and the extraction fails if a description still carries text that must not be published (tracker references, implementation symbols, repository or branch names). Add a rule or an override there; do not edit `spec/openapi.json` by hand. Each override records the SHA-256 of the upstream description it replaces, and the extraction fails with the new hash when that description changes: read the new text, re-base the override and record the hash. A new override gets its hash the same way, from the first run. Update the date in `spec/README.md` with each regeneration.
 
 When the API's reason codes change, update `REASONS` in `src/types.ts` and the list in `test/spec.test.ts` together.
 

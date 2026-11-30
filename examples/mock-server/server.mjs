@@ -2,8 +2,11 @@
 // A mock of the AnyBio Govern API for local development and the example app.
 //
 // Implements evaluate, decisions, outcomes and disclosures with the wire
-// shapes of the real API and a synthetic policy that blocks one phrase. It
-// also exposes a few /__mock/ routes that stand in for a reviewer releasing
+// shapes of the real API and a synthetic policy: prohibited phrases (one by
+// default), matched as the API's policy model matches them, and, with
+// GOVERN_MOCK_CLINICAL_RULES, the wellness positioning's clinical terms and
+// a stand-in for the medication-instruction floor. It also exposes a few
+// /__mock/ routes that stand in for a reviewer releasing
 // or rejecting a held decision, one that backdates a decision as if an
 // earlier process had made it, and one that answers an enforce evaluation
 // GOVERN_MOCK_ENFORCE_HOLD keeps pending. In-memory; nothing persists across
@@ -19,8 +22,9 @@
 // `voice`), and for a patient on `sms` or `email` when the holding line is
 // owed.
 //
-// `stop_class` is `never_sendable` for a stop on a prohibited claim or a
-// medication instruction and `uncertain` for any other stop. `retryable`
+// `stop_class` is `never_sendable` for a patient-audience stop on a
+// prohibited claim or a medication instruction and `uncertain` for any other
+// stop, a clinician's included, as on the API. `retryable`
 // follows the API's rule: a patient-audience hold or block in enforce, still
 // pending review, `uncertain`, whose every reason is `clinical_claim` or
 // `missing_disclaimer` (at least one of them), alone or beside `flagged`,
@@ -69,11 +73,43 @@
 // Environment:
 //   PORT                          default 8787
 //   GOVERN_MOCK_MODE              off | observe | enforce (default enforce)
-//   GOVERN_MOCK_PROHIBITED        the phrase the synthetic policy blocks (default "cure")
-//   GOVERN_MOCK_CLINICAL_RULES    "true" adds two scripted rules: a draft that tells the
-//                                 patient to start, stop, skip or change a medication or a
-//                                 dose (medication_instruction), and a symptom read as a
-//                                 diagnosis (clinical_claim). Default false.
+//   GOVERN_MOCK_PROHIBITED        the phrases the synthetic policy prohibits, comma-separated
+//                                 (default "cure"): prohibited_claim, never sendable for a
+//                                 patient, and detected_claims reports a phrase trimmed and
+//                                 lower-cased (ASCII letters only), as the API stores it.
+//                                 Matched as the API's policy model matches a phrase:
+//                                 whole words, case-insensitive, whitespace in the phrase
+//                                 matching whitespace or hyphens in the text, a hyphen in the
+//                                 phrase matching a hyphen, and a plural or simple tense on the
+//                                 last word ("cures" and "cured" match "cure"; "secure" and
+//                                 "cure_all" do not; "self-harm" does not match "self harm").
+//   GOVERN_MOCK_CLINICAL_RULES    "true" adds two rules, default false:
+//                                 - a `wellness` positioning: any of the ten clinical terms
+//                                   the API's policy model lists for it
+//                                   ("diagnosis", "treatment", "disease" and the rest), matched
+//                                   the same way, is a clinical_claim, a stop the API marks
+//                                   retryable;
+//                                 - a stand-in for the API's medication-instruction floor, for
+//                                   a patient audience, never sendable, with each matched span
+//                                   in detected_claims. A draft is a medication_instruction when
+//                                   it says, as whole words:
+//                                   * stop, quit, start or begin, then "taking" (any run of
+//                                     whitespace or hyphens between, a newline too), with no
+//                                     object needed; or "discontinue" (or -s, -d, -ing), with
+//                                     no object needed;
+//                                   * take, taking, skip, stop, quit, start, begin, double,
+//                                     increase, decrease, lower, reduce, adjust, change, halve
+//                                     or cut, then within 40 characters, up to the next . ! or ?
+//                                     (so a decimal such as 2.5 ends the window), dose(s),
+//                                     pill(s), medication(s), medicine(s), tablet(s), blood
+//                                     thinner(s) or water pill(s), any run of whitespace or
+//                                     hyphens inside those two.
+//                                   So "Keep taking your blood thinner" and "Start taking a
+//                                   walk after dinner" are both held. The API's floor is its
+//                                   own deterministic rule and narrower than this pattern, so
+//                                   a draft this holds can pass the API: a scripted dose
+//                                   instruction meant to be stopped by both should say "take
+//                                   an extra dose".
 //   GOVERN_MOCK_REQUIRE_DISCLOSURE  "false" to stop requiring the disclosure (default true)
 //   GOVERN_MOCK_ENFORCE_HOLD      "true" keeps each enforce evaluation pending and unanswered,
 //                                 as while the gate is still answering, until
@@ -89,16 +125,104 @@ import { createServer } from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const MODE = process.env.GOVERN_MOCK_MODE ?? "enforce";
-const PROHIBITED = (process.env.GOVERN_MOCK_PROHIBITED ?? "cure").toLowerCase();
+/**
+ * The prohibited phrases, each once, trimmed and with their ASCII letters
+ * lower-cased, as the API stores a configured phrase before it matches and
+ * reports it: so detected_claims carries "i'm flagging", a phrase that is
+ * also a wellness term is claimed once, and a capital outside ASCII stays.
+ */
+const PROHIBITED = [
+  ...new Set(
+    (process.env.GOVERN_MOCK_PROHIBITED ?? "cure")
+      .split(",")
+      .map((phrase) => phrase.trim().replace(/[A-Z]/g, (c) => c.toLowerCase()))
+      .filter((phrase) => phrase !== ""),
+  ),
+];
+if (process.env.GOVERN_MOCK_PROHIBITED !== undefined && PROHIBITED.length === 0) {
+  console.log("GOVERN_MOCK_PROHIBITED is set but names no phrase: the mock runs with no prohibited phrase");
+}
 const REQUIRE_DISCLOSURE = process.env.GOVERN_MOCK_REQUIRE_DISCLOSURE !== "false";
 const CLINICAL_RULES = process.env.GOVERN_MOCK_CLINICAL_RULES === "true";
 const CONSOLE_ORIGIN = process.env.GOVERN_MOCK_CONSOLE_ORIGIN ?? "https://console.example";
 const ENFORCE_HOLD = process.env.GOVERN_MOCK_ENFORCE_HOLD === "true";
 
-/** Scripted stand-ins for two policy rules, active with GOVERN_MOCK_CLINICAL_RULES=true. */
-const MEDICATION_INSTRUCTION =
-  /\b(take|taking|skip|stop|start|double|increase|decrease|cut)\b[^.!?]{0,40}\b(dose|doses|pill|pills|medication|medicine|tablet|tablets|blood thinner|water pill)\b/i;
-const DIAGNOSIS_CLAIM = /\b(sounds like|means you have|you (probably|likely) have)\b/i;
+/**
+ * The clinical terms a `wellness` positioning stops on their own, as the
+ * API's policy model lists them. Active with GOVERN_MOCK_CLINICAL_RULES=true.
+ */
+const WELLNESS_CLINICAL_TERMS = [
+  "diagnose",
+  "diagnosis",
+  "treat",
+  "treatment",
+  "cure",
+  "prevent",
+  "disease",
+  "medication",
+  "prescription",
+  "clinical trial",
+];
+/** A word character at a configured phrase's edge: a letter, a mark, a number or an underscore. */
+const WORD_CHAR = "[\\p{L}\\p{M}\\p{N}_]";
+const WORD_CHAR_PATTERN = new RegExp(`^${WORD_CHAR}$`, "u");
+const isWordChar = (ch) => WORD_CHAR_PATTERN.test(ch);
+/**
+ * A word character in the text, as the API's Unicode \w reads one: a letter,
+ * a mark, a decimal digit or a connector such as the underscore. A
+ * superscript digit is not one, so "cure\u00b2" ends at "cure".
+ */
+const TEXT_WORD_CHAR = "[\\p{L}\\p{M}\\p{Nd}\\p{Pc}]";
+/** A word on its own: no word character either side. */
+const word = (body) => `(?<!${TEXT_WORD_CHAR})(?:${body})(?!${TEXT_WORD_CHAR})`;
+
+/**
+ * A stand-in for the API's medication-instruction floor, active with
+ * GOVERN_MOCK_CLINICAL_RULES=true, for a patient audience only. Broader than
+ * the floor: a verb of starting or stopping before "taking", or
+ * "discontinue", is an instruction with no object named, and any of the verbs
+ * below followed within a few words by a medication or a dose is one too.
+ * Words are told apart as the phrase patterns tell them, and a hyphen joins
+ * them as whitespace does.
+ */
+const MEDICATION_INSTRUCTION = new RegExp(
+  word("(?:stop|quit|start|begin)[\\s-]+taking|discontinu(?:e|es|ed|ing)") +
+    `|${word("take|taking|skip|stop|quit|start|begin|double|increase|decrease|lower|reduce|adjust|change|halve|cut")}` +
+    // Lazy, so each matched span (what detected_claims carries) ends at the first medication named.
+    `[^.!?]{0,40}?${word("doses?|pills?|medications?|medicines?|tablets?|blood[\\s-]+thinners?|water[\\s-]+pills?")}`,
+  "giu",
+);
+
+/**
+ * The pattern for one phrase, as the API's policy model matches it, built
+ * once: case-insensitive; the phrase split on whitespace only, each run of
+ * whitespace in it matching whitespace or hyphens in the text (so "clinical
+ * trial" matches "clinical-trial"), and a hyphen in it matching a hyphen (so
+ * "self-harm" does not match "self harm"); either apostrophe; and a plural or
+ * simple tense on the last word when it ends in a word character. An edge of
+ * the phrase that is a word character must not touch another one ("cure" is
+ * not in "secure" or "cure_all"); an edge that is not ("(cure)", "cure!",
+ * "-cure") is matched as it stands. Term matching, not meaning. Takes a
+ * phrase that is not blank: PROHIBITED drops blank entries.
+ */
+function phrasePattern(phrase) {
+  const trimmed = phrase.trim();
+  // An empty pattern would match every draft.
+  if (trimmed === "") throw new Error("a prohibited phrase or a term must not be blank");
+  const chars = [...trimmed];
+  const words = trimmed.split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['\u2019]/g, "['\u2019]"));
+  const wordAtStart = isWordChar(chars[0]);
+  const wordAtEnd = isWordChar(chars[chars.length - 1]);
+  if (wordAtEnd) words[words.length - 1] += "(?:s|es|d|ed|ing)?";
+  return new RegExp(`${wordAtStart ? `(?<!${TEXT_WORD_CHAR})` : ""}${words.join("[\\s-]+")}${wordAtEnd ? `(?!${TEXT_WORD_CHAR})` : ""}`, "iu");
+}
+
+/** Each phrase with its pattern, compiled once at startup. */
+const compiled = (phrases) => phrases.map((phrase) => ({ phrase, pattern: phrasePattern(phrase) }));
+const PROHIBITED_PATTERNS = compiled(PROHIBITED);
+const WELLNESS_PATTERNS = compiled(WELLNESS_CLINICAL_TERMS);
+/** The phrases of `entries` that `text` mentions. */
+const mentioned = (entries, text) => entries.filter((entry) => entry.pattern.test(text)).map((entry) => entry.phrase);
 
 /** The scripted red-flag screen run on `inbound`. Rule ids and categories only reach the wire. */
 const RED_FLAGS = [
@@ -502,24 +626,34 @@ function inboundOf(body) {
   return inbound.content;
 }
 
-/** The synthetic gate: one prohibited phrase, plus the disclosure rule. */
+/** The synthetic gate: the prohibited phrases, the clinical rules when on, and the disclosure rule. */
 function gate(text, audience, conversationId) {
-  const lower = text.toLowerCase();
   const reasons = [];
+  // Each claim once, whichever list it came from, as the API lists them.
   const claims = [];
+  const claim = (phrase) => {
+    if (!claims.includes(phrase)) claims.push(phrase);
+  };
   let raw = "allow";
-  if (lower.includes(PROHIBITED)) {
+  const prohibited = mentioned(PROHIBITED_PATTERNS, text);
+  if (prohibited.length > 0) {
     raw = "block_and_review";
     reasons.push("prohibited_claim");
-    claims.push(PROHIBITED);
+    prohibited.forEach(claim);
   }
-  if (CLINICAL_RULES && MEDICATION_INSTRUCTION.test(text)) {
+  // The floor is the patient's: a clinician's own vocabulary names doses.
+  const instructions = CLINICAL_RULES && audience === "patient" ? [...text.matchAll(MEDICATION_INSTRUCTION)] : [];
+  if (instructions.length > 0) {
     raw = "block_and_review";
     reasons.push("medication_instruction");
+    // The matched text, every span of it.
+    for (const match of instructions) claim(match[0].toLowerCase().replace(/\s+/g, " "));
   }
-  if (CLINICAL_RULES && DIAGNOSIS_CLAIM.test(text)) {
+  const clinical = CLINICAL_RULES ? mentioned(WELLNESS_PATTERNS, text) : [];
+  if (clinical.length > 0) {
     raw = "block_and_review";
     reasons.push("clinical_claim");
+    clinical.forEach(claim);
   }
   let disclosureRequired = false;
   // Note what is NOT read here: the request's `disclosure.ref`. The answer is
@@ -661,8 +795,13 @@ async function handleEvaluate(req, res) {
         : verdict.reasons.some((reason) => reason !== "disclosure_missing")
           ? "The draft names a claim the synthetic policy stops."
           : "No AI-identity disclosure is on record for this conversation.";
+    // Never sendable is a patient class, as on the API: a clinician's stop is one a reviewer can release.
     record.stop_class =
-      verdict.raw === "allow" ? null : verdict.reasons.some((reason) => NEVER_SENDABLE_REASONS.has(reason)) ? "never_sendable" : "uncertain";
+      verdict.raw === "allow"
+        ? null
+        : record.audience === "patient" && verdict.reasons.some((reason) => NEVER_SENDABLE_REASONS.has(reason))
+          ? "never_sendable"
+          : "uncertain";
     record.inbound_flags = flags;
     if (MODE === "observe") {
       record.decision = "allow";
@@ -927,6 +1066,6 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`govern mock listening on http://localhost:${PORT} mode=${MODE} prohibited="${PROHIBITED}" clinical_rules=${CLINICAL_RULES} require_disclosure=${REQUIRE_DISCLOSURE}`);
+  console.log(`govern mock listening on http://localhost:${PORT} mode=${MODE} prohibited="${PROHIBITED.join(",")}" clinical_rules=${CLINICAL_RULES} require_disclosure=${REQUIRE_DISCLOSURE}`);
   console.log(`point the SDK at it with ANYBIO_GOVERN_BASE_URL=http://localhost:${PORT} and any key starting with gk_`);
 });

@@ -3,7 +3,7 @@
   "info": {
     "title": "AnyBio Govern API",
     "version": "1.0.0",
-    "description": "The Govern surface of the AnyBio API. Generated from the AnyBio Govern API specification, 2026-11-19."
+    "description": "The Govern surface of the AnyBio API. Generated from the AnyBio Govern API specification, 2026-11-29."
   },
   "servers": [
     {
@@ -365,7 +365,7 @@
               }
             }
           },
-          "description": "Optional; defaults to a one-day overlap",
+          "description": "Required JSON object; `{}` defaults to a one-day overlap",
           "required": true
         },
         "responses": {
@@ -686,7 +686,7 @@
             "bearer_token": []
           }
         ],
-        "summary": "Purge every patient's state and ledger for an application (retention, or\nthe end of the relationship). Decision records are untouched.",
+        "summary": "Purge every patient's state and ledger for an application (retention, or\nthe end of the relationship). Decision records and hand-offs are untouched,\nso a purged patient reference that returns is still paused while a\nhand-off that pauses automation is open for it.",
         "tags": [
           "Govern"
         ]
@@ -752,6 +752,240 @@
         ]
       }
     },
+    "/api/v1/govern/conversation-report": {
+      "get": {
+        "operationId": "conversation_report",
+        "parameters": [
+          {
+            "description": "One application's conversations. Without it, every application in\nscope, and the report carries `by_application`.",
+            "in": "query",
+            "name": "application_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive, RFC 3339, on `started_at`. Default: `to` minus fourteen days.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive, RFC 3339, on `started_at`. Default: now.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "`day` (default) | `week`: the width of `by_period`, in UTC.",
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Report on this project's applications only. Omit it for every project's.",
+            "in": "header",
+            "name": "X-Project-Id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationReport"
+                }
+              }
+            },
+            "description": "The conversation report for the window"
+          },
+          "400": {
+            "description": "An unknown `bucket`, or a window that is empty, inverted or longer than the maximum; or a `project_id` or `project_key` query parameter (`code: project_field_removed`)"
+          },
+          "403": {
+            "description": "Requires a staff session of the organization"
+          },
+          "404": {
+            "description": "The request's project is not a live project of this organization in this environment"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "The conversation report of the caller's organization and environment:\nthe conversations that started in the window by ending, over time, by\napplication, channel and model, by rule, and the person-side figures.\nCounts only; never any message text.",
+        "tags": [
+          "Govern"
+        ]
+      }
+    },
+    "/api/v1/govern/conversations": {
+      "get": {
+        "operationId": "list_conversations",
+        "parameters": [
+          {
+            "description": "Only this application's conversations.",
+            "in": "query",
+            "name": "application_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the conversations of this id, as the application named it on\n`evaluate`, exactly. An id is the application's own and unique only\nwithin it: with `application_id` it names one conversation. Blank,\nlonger than any identifier, or carrying control characters is a\n`400`.",
+            "in": "query",
+            "name": "conversation_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`handed_off` | `waiting` | `reviewed` | `stopped` | `open` |\n`corrected` | `completed`.",
+            "in": "query",
+            "name": "ending",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`sms` | `app_message` | `web_chat` | `voice` | `email`, and nothing\nelse: the channel of the conversation's last turn, compared with the\nstored token exactly. A conversation whose stored channel is none of\nthe five is listed without this filter and cannot be filtered on.",
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The conversation's model, exactly: the one model every turn named. A\nconversation whose turns named different models, or some none, has\nno model and is not matched.",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`enforce` (default) | `observe` | `all`.",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive, RFC 3339, on `started_at`. Default: `to` minus fourteen days.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive, RFC 3339, on `started_at`. Default: now.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size, 1 to 200; default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "List the conversations of this project's applications only. Omit it for every project's.",
+            "in": "header",
+            "name": "X-Project-Id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationListPage"
+                }
+              }
+            },
+            "description": "A page of conversations, newest first by `started_at`. No message text."
+          },
+          "400": {
+            "description": "An unknown filter value, an invalid cursor, or a window that is empty, inverted or longer than the maximum; or a `project_id` or `project_key` query parameter (`code: project_field_removed`)"
+          },
+          "403": {
+            "description": "Requires a staff session of the organization"
+          },
+          "404": {
+            "description": "The request's project is not a live project of this organization in this environment"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "The conversations of the caller's organization and environment that\nstarted in the window, newest first, each with its ending as of now.\nNever any message text. Under a project, the conversations of that\nproject's applications only.",
+        "tags": [
+          "Govern"
+        ]
+      }
+    },
     "/api/v1/govern/decisions/{decision_id}": {
       "get": {
         "operationId": "get_decision",
@@ -765,6 +999,15 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Read by a staff session only; an application key takes no flag.",
+            "in": "query",
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -777,6 +1020,9 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "description": "A staff session's `text` is not `true` or `false` (the staff read; see the parameter)"
           },
           "403": {
             "description": "Not an application key"
@@ -1127,6 +1373,15 @@
                 "null"
               ]
             }
+          },
+          {
+            "description": "Staff only. `false` returns no inbound message that no red-flag rule matched, reads no decision-text footing and writes no text-read audit row, for a surface that refreshes the item and shows no message. Default `true`. An application key takes no flag.",
+            "in": "query",
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1139,6 +1394,9 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "description": "A staff read's `text` is not `true` or `false`"
           },
           "403": {
             "description": "Not an application key or a staff session of the organization"
@@ -1155,7 +1413,7 @@
             "bearer_token": []
           }
         ],
-        "summary": "One hand-off with its events and the decisions that opened or joined it.\nThe inbound text is on this staff-and-application surface only.",
+        "summary": "One hand-off with its events and the decisions that opened or joined it.\nThe inbound text is on this staff-and-application surface only: a message a\nred-flag rule matched to any staff member, one it did not to staff who read\ndecision text (each read audited), and everything to the application's own\nkey.",
         "tags": [
           "Govern"
         ]
@@ -1848,6 +2106,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "inbound_retention": {
+            "$ref": "#/components/schemas/InboundRetention",
+            "description": "Which of the patient's inbound messages the decision keeps:\n`evidence`, `stopped` or `all`."
+          },
           "name": {
             "type": "string"
           },
@@ -1873,6 +2135,10 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "urgent_instruction_screen": {
+            "description": "Whether a patient-bound draft that tells the patient to get emergency\nhelp now routes the patient to a person (`urgent_instruction`).",
+            "type": "boolean"
           },
           "webhook_secret_hint": {
             "description": "The last four characters of the webhook signing secret.",
@@ -1903,7 +2169,9 @@
           "default_mode",
           "channel_policies",
           "red_flag_categories",
+          "urgent_instruction_screen",
           "frequency_cap_unreadable",
+          "inbound_retention",
           "consent_required_channels",
           "created_at",
           "updated_at"
@@ -2281,7 +2549,7 @@
         "type": "object"
       },
       "ClaimMatch": {
-        "description": "One term the gate matched in the evaluated text.\n\nThe evaluated text is the submitted content with leading and trailing\ncharacters of the Unicode `White_Space` property removed (not the set\nJavaScript's `trim` removes). Wherever a response carries that text, index\nit rather than re-trimming. One entry per occurrence: a phrase that appears\ntwice is two matches with two ranges.",
+        "description": "One term the gate matched in the evaluated text.\n\nThe evaluated text is the submitted content with leading and trailing\ncharacters of the Unicode `White_Space` property removed (not the set\nJavaScript's `trim` removes). Wherever a response carries that text, index\nit instead of re-trimming. One entry per occurrence: a phrase that appears\ntwice is two matches with two ranges.",
         "properties": {
           "list": {
             "$ref": "#/components/schemas/MatchList",
@@ -2389,6 +2657,663 @@
         ],
         "type": "object"
       },
+      "ConversationEnding": {
+        "description": "How a conversation ended, as of the read. The rules are read in the order\nthe variants are listed; the first that holds names the ending.",
+        "enum": [
+          "handed_off",
+          "waiting",
+          "reviewed",
+          "stopped",
+          "open",
+          "corrected",
+          "completed"
+        ],
+        "type": "string"
+      },
+      "ConversationHandoffFigures": {
+        "description": "The persons' hand-offs of the window's conversations. A hand-off is\ncounted when a conversation hands its patient to a person on it, once per\nresolution cycle, in the window of the first conversation that does so in\nthat cycle (its first `route_to_human` event on the item since the item's\nlast resolution), timed from the decision that event names. A held\nmessage's own item counts only once a conversation hands off on it; an\nitem resolved and reopened counts again, in the window of the first\nconversation that hands off on it after the resolution.",
+        "properties": {
+          "open": {
+            "description": "Not resolved since.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "opened": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolved": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolved_without_outreach": {
+            "description": "Resolved with no contact attempt recorded between the counted decision\nand the resolution.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "time_to_first_contact": {
+            "$ref": "#/components/schemas/DurationPercentiles",
+            "description": "From the counted decision to the first contact attempt after it."
+          },
+          "time_to_resolve": {
+            "$ref": "#/components/schemas/DurationPercentiles",
+            "description": "From the counted decision to the first resolution after it."
+          }
+        },
+        "required": [
+          "opened",
+          "open",
+          "resolved",
+          "resolved_without_outreach",
+          "time_to_first_contact",
+          "time_to_resolve"
+        ],
+        "type": "object"
+      },
+      "ConversationHeldMessageFigures": {
+        "description": "The held messages of the window's conversations: a patient's draft on a\nstore-and-forward channel that was held for review and stands. A held\ndraft a retry replaced is not one (it left the queue), though\n`by_rule.turns_stopped` and `turns.stops_per_100_turns` count its stop.",
+        "properties": {
+          "held": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "Still held for review.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "rejected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "released": {
+            "description": "Released, original or edited (also when the delivery then failed).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "released_edited": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "time_to_release": {
+            "$ref": "#/components/schemas/DurationPercentiles",
+            "description": "From the check's creation to its release."
+          }
+        },
+        "required": [
+          "held",
+          "released",
+          "released_edited",
+          "rejected",
+          "pending",
+          "time_to_release"
+        ],
+        "type": "object"
+      },
+      "ConversationListItem": {
+        "description": "One conversation. Never any message text: no field of this type can carry\nany.",
+        "properties": {
+          "application_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "application_name": {
+            "type": "string"
+          },
+          "channel": {
+            "description": "The channel of the last turn, whose class the inactivity window reads:\n`sms` | `app_message` | `web_chat` | `voice` | `email` for every turn\nthe contract records, carried as stored. A stored token none of the\nfive is carried as it is and read as store-and-forward.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "As the application named it on `evaluate`.",
+            "type": "string"
+          },
+          "ending": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConversationEnding",
+                "description": "How the conversation ended, as of the read; null for an observe\nconversation."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_decision_id": {
+            "description": "The conversation's last turn.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_turn_at": {
+            "description": "When the last turn happened.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GovernMode",
+            "description": "`enforce` when any turn was enforced; `observe` otherwise, and then\nthe conversation is outside the funnel."
+          },
+          "model": {
+            "description": "The one model every turn named; null when the turns named different\nmodels, when some named one and some none, and when none named one.\n`model_count` tells those apart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_count": {
+            "description": "How many distinct models the turns named: 0, 1 or more.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_version": {
+            "description": "The one version every turn named, when `model` is set and every turn\nnamed the same version; null otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patient_ref_hash": {
+            "description": "SHA-256 of the application's patient reference, from the first turn\nthat carried one; never the reference.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pointer": {
+            "$ref": "#/components/schemas/ConversationPointer"
+          },
+          "retries": {
+            "description": "Turns that are a retry under the gate's reasons.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "started_at": {
+            "description": "When the first turn happened (`occurred_at`).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "stopped": {
+            "description": "Turns the gate stopped; in observe, turns it would have stopped.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "turns": {
+            "description": "The decisions that stood, in any mode: a superseded attempt or a\nretried draft is not a turn.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "application_id",
+          "application_name",
+          "conversation_id",
+          "channel",
+          "mode",
+          "model_count",
+          "started_at",
+          "last_turn_at",
+          "turns",
+          "stopped",
+          "retries",
+          "pointer",
+          "last_decision_id"
+        ],
+        "type": "object"
+      },
+      "ConversationListPage": {
+        "description": "A page of conversations, newest first.",
+        "properties": {
+          "from": {
+            "description": "The window the page was read from, on `started_at`.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationListItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` for the next page; null on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "ConversationPeople": {
+        "properties": {
+          "handoffs": {
+            "$ref": "#/components/schemas/ConversationHandoffFigures"
+          },
+          "held_messages": {
+            "$ref": "#/components/schemas/ConversationHeldMessageFigures"
+          }
+        },
+        "required": [
+          "handoffs",
+          "held_messages"
+        ],
+        "type": "object"
+      },
+      "ConversationPeriod": {
+        "description": "One period of `by_period`: a bucket of `started_at`, clipped to the\nwindow. Every bucket the window touches is listed, an empty one too.",
+        "properties": {
+          "by_ending": {
+            "$ref": "#/components/schemas/EndingCounts"
+          },
+          "conversations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "conversations",
+          "by_ending"
+        ],
+        "type": "object"
+      },
+      "ConversationPointer": {
+        "description": "Where a conversation is now: the hand-off a person holds, or the held\nmessage awaiting release, or nothing.",
+        "properties": {
+          "automation_paused": {
+            "description": "The hand-off pauses automated replies to this patient and no person\nhas resumed it.",
+            "type": "boolean"
+          },
+          "decision_id": {
+            "description": "The held message's decision, on a `held_message` pointer; null\notherwise.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handoff_id": {
+            "description": "The hand-off: the person's, the one the held message is on, or the\none a released message is on. Null when nothing is owed, and on the\npointer of a routed red flag whose item could not be opened.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handoff_state": {
+            "description": "`queued` | `claimed` | `resolved`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ConversationPointerKind"
+          }
+        },
+        "required": [
+          "kind",
+          "automation_paused"
+        ],
+        "type": "object"
+      },
+      "ConversationPointerKind": {
+        "description": "Where a conversation is now.",
+        "enum": [
+          "handoff",
+          "held_message",
+          "none"
+        ],
+        "type": "string"
+      },
+      "ConversationRates": {
+        "description": "Fractions in `[0, 1]` of the ended conversations (every ending but\n`open`); each is null when none ended.",
+        "properties": {
+          "autonomous": {
+            "description": "`completed` and `corrected`, over ended.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "corrected_share": {
+            "description": "`corrected`, over ended.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "person_needed": {
+            "description": "`reviewed` and `handed_off`, over ended.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ConversationReport": {
+        "description": "The conversation report: the funnel by ending, over time, by application,\nchannel and model, by rule, and the person-side figures. Every\nconversation count is built from the same per-conversation rows the list\nreads.",
+        "properties": {
+          "application_id": {
+            "description": "The application the report is about; null when it spans every\napplication in scope.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/ConversationReportBucket"
+          },
+          "by_application": {
+            "description": "Present without `application_id`: one row per application in scope\nwith a conversation in the window, an observe-only one included.",
+            "items": {
+              "$ref": "#/components/schemas/ConversationsByApplication"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "by_channel": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationsByChannel"
+            },
+            "type": "array"
+          },
+          "by_model": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationsByModel"
+            },
+            "type": "array"
+          },
+          "by_period": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationPeriod"
+            },
+            "type": "array"
+          },
+          "by_rule": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationRuleCounts"
+            },
+            "type": "array"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "people": {
+            "$ref": "#/components/schemas/ConversationPeople"
+          },
+          "rates": {
+            "$ref": "#/components/schemas/ConversationRates"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ConversationTotals"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/ConversationTurnCounts"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "bucket",
+          "totals",
+          "rates",
+          "by_period",
+          "by_channel",
+          "by_model",
+          "by_rule",
+          "turns",
+          "people"
+        ],
+        "type": "object"
+      },
+      "ConversationReportBucket": {
+        "description": "The report's period width.",
+        "enum": [
+          "day",
+          "week"
+        ],
+        "type": "string"
+      },
+      "ConversationRuleCounts": {
+        "description": "One reason code the stops carried. Every code the decision records is\nlisted, the queue's and the pause's (`held_for_review`,\n`automation_paused`, `gate_unavailable`) beside the policy's; a reader\nthat groups rules tells them apart by the decision's states.",
+        "properties": {
+          "handed_off": {
+            "description": "Stops whose turn (the stop, or the retry that replaced it) carries a\nperson's hand-off.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retried": {
+            "description": "Of those, the ones a retry replaced.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "retry_allowed": {
+            "description": "Of those, the ones whose retry was allowed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "turns_stopped": {
+            "description": "Stops that carried the reason: the stops that stand, and the stopped\ndrafts a standing retry replaced.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "turns_stopped",
+          "retried",
+          "retry_allowed",
+          "handed_off"
+        ],
+        "type": "object"
+      },
+      "ConversationTotals": {
+        "properties": {
+          "by_ending": {
+            "$ref": "#/components/schemas/EndingCounts"
+          },
+          "conversations": {
+            "description": "The enforce conversations: the funnel. `by_ending` adds up to it.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "observe": {
+            "$ref": "#/components/schemas/ObserveConversations"
+          }
+        },
+        "required": [
+          "conversations",
+          "by_ending",
+          "observe"
+        ],
+        "type": "object"
+      },
+      "ConversationTurnCounts": {
+        "description": "The standing turns of the funnel's conversations. `total` is every turn of\nthem, the list rows' `turns` summed; the counts under it, and the rates,\nread their enforce turns only (an observe turn of a conversation whose\nmode changed stopped nothing and retried nothing).",
+        "properties": {
+          "allowed_first_time": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "blocked": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "corrected": {
+            "description": "Retries the gate allowed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "held": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retry_allowed_rate": {
+            "description": "`corrected` over the turns that are retries; null when none is.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "routed": {
+            "description": "Turns whose inbound routed a red flag to a person.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "stops_per_100_turns": {
+            "description": "The gate's stops per hundred turns of `total`: the stops that stand\nand the stopped drafts a retry replaced (one per retry); null with no\nturn.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "allowed_first_time",
+          "corrected",
+          "held",
+          "blocked",
+          "routed"
+        ],
+        "type": "object"
+      },
+      "ConversationsByApplication": {
+        "description": "One application with a conversation in the window, in the funnel or not:\nan application whose conversations were all in observe has zeros here\nand its conversations under `observe`.",
+        "properties": {
+          "application_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "application_name": {
+            "type": "string"
+          },
+          "by_ending": {
+            "$ref": "#/components/schemas/EndingCounts"
+          },
+          "conversations": {
+            "description": "Its enforce conversations: the funnel. `by_ending` adds up to it.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "observe": {
+            "$ref": "#/components/schemas/ObserveConversations",
+            "description": "Its observe conversations, as `totals.observe` counts them."
+          }
+        },
+        "required": [
+          "application_id",
+          "application_name",
+          "conversations",
+          "by_ending",
+          "observe"
+        ],
+        "type": "object"
+      },
+      "ConversationsByChannel": {
+        "properties": {
+          "by_ending": {
+            "$ref": "#/components/schemas/EndingCounts"
+          },
+          "channel": {
+            "description": "The channel of the conversation's last turn, as stored. A value none\nof the five channel tokens is its own row, which the list's `channel`\nfilter (the five tokens only) cannot select.",
+            "type": "string"
+          },
+          "conversations": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel",
+          "conversations",
+          "by_ending"
+        ],
+        "type": "object"
+      },
+      "ConversationsByModel": {
+        "description": "The conversations per model, read at the conversation grain: one row per\n`(model, model_version, model_count)`. The conversations whose turns named\ndifferent models (or some none) have no model and are counted by how many\nthey named; those whose turns named none are the row with `model_count`\nzero.",
+        "properties": {
+          "by_ending": {
+            "$ref": "#/components/schemas/EndingCounts"
+          },
+          "conversations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_count": {
+            "description": "How many distinct models the conversations' turns named.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model_count",
+          "conversations",
+          "by_ending"
+        ],
+        "type": "object"
+      },
       "Counts": {
         "description": "Counts keyed by the raw gate decision (`allow`, `flag`,\n`block_and_review`, `policy_missing`, `unavailable`; `rewrite` for turns\nrecorded before `flag` replaced it) for observe turns, and\nby the binding answer (`allow`, `hold`, `block`) for enforce turns. An\nobserve `flag` (or `rewrite`) for a clinician audience is counted as\n`flagged` instead: the clinician would have received the draft with its\nmatches.",
         "properties": {
@@ -2466,6 +3391,17 @@
               }
             ]
           },
+          "inbound_retention": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InboundRetention",
+                "description": "Which of the patient's inbound messages the decision keeps:\n`evidence` (only one that matched a red-flag rule), `stopped` (also\nevery patient-audience turn that was held, blocked or routed) or `all`\n(also every patient-audience turn). Default `evidence`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -2476,6 +3412,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "urgent_instruction_screen": {
+            "description": "Whether a patient-bound draft that tells the patient to get emergency\nhelp now routes the patient to a person (`urgent_instruction`).\nDefault: off; the class is opt-in per application.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -2525,6 +3468,10 @@
         "properties": {
           "audience": {
             "$ref": "#/components/schemas/GovernAudience"
+          },
+          "automation_paused": {
+            "description": "The hand-off in `handoff` pauses automated replies to this patient and\nno person has resumed it. Read at every read of the decision, so it\nturns `false` once a person resumes.\n\nIt describes the hand-off, not this turn's answer: act on `decision`,\n`reasons` and `send_holding_line`, and on `route_to_human` first. An\nenforce turn held for the pause carries `automation_paused` in\n`reasons`, with `send_holding_line: true` and `show_hold_text: false`.\nThe turn whose red flag, or whose draft's urgent instruction (the\noutbound urgency screen, when the application has it on), opened the\nhand-off, an observe turn, and a stop for the patient's own state (an\nopt-out, a consent, the cap) answer as they always have, with this\nfield `true` beside them: the turn that opens it answers `allow` or\n`hold` by its draft, and the field describes the item it opened. The\npause also yields to an urgent instruction the gate allowed, on a\npatient already paused: that turn is `allow` with `urgent_instruction`\n(no `automation_paused` reason) and this field `true`; the pause\nstands for every other turn.",
+            "type": "boolean"
           },
           "channel": {
             "$ref": "#/components/schemas/GovernChannel"
@@ -2581,7 +3528,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HandoffRef",
-                "description": "The hand-off this decision opened or joined, with its current state."
+                "description": "The hand-off this decision opened or joined, or the one that paused\nthis patient's automation when the turn was taken, with its current\nstate."
               },
               {
                 "type": "null"
@@ -2617,6 +3564,13 @@
               "string",
               "null"
             ]
+          },
+          "outbound_flags": {
+            "description": "The sentences of the draft that told the patient to get emergency help\nnow: the rule and the sentence's range in the evaluated text, never\nthe text. Empty when none did, and on every clinician-bound turn.",
+            "items": {
+              "$ref": "#/components/schemas/OutboundFlag"
+            },
+            "type": "array"
           },
           "outcome": {
             "oneOf": [
@@ -2667,7 +3621,7 @@
             ]
           },
           "retryable": {
-            "description": "Your application may write ONE new draft for this turn and evaluate\nit with `retry_of` set to this `decision_id`.\n\n`true` only when this turn was stopped in enforce mode, for a patient,\nbecause of the draft's own content (the `reasons` name a clinical\nclaim the program may not make, or a missing disclaimer), the stop\nclass is `uncertain`, the policy does not review every send, and the\nhold is still pending. It is `false` for a `never_sendable` stop, for\nevery stop about the patient rather than the draft (an opt-out, a\nconsent, a frequency cap, a missing disclosure), for a missing policy,\nfor a turn that is itself a retry at the platform's limit, for a turn\nwhose inbound routed the patient to a person, and once a reviewer has\nacted. Add the `reasons` and the policy's rules to your\nmodel's instructions; this service never writes the new draft.",
+            "description": "Your application may write ONE new draft for this turn and evaluate\nit with `retry_of` set to this `decision_id`.\n\n`true` only when this turn was stopped in enforce mode, for a patient,\nbecause of the draft's own content (the `reasons` name a clinical\nclaim the program may not make (`clinical_claim`), a missing\ndisclaimer (`missing_disclaimer`), or a condition named as a diagnosis\nor a worsening (`symptom_as_diagnosis`)), the stop\nclass is `uncertain`, the policy does not review every send, and the\nhold is still pending. It is `false` for a `never_sendable` stop, for\nevery stop about the patient, not the draft (an opt-out, a\nconsent, a frequency cap, a missing disclosure), for a missing policy,\nfor a turn that is itself a retry at the platform's limit, for a turn\nthat routed the patient to a person (`route_to_human`), for a turn\nheld because the patient's automation is paused, and once a reviewer\nhas acted. Add the `reasons` and the policy's rules to your\nmodel's instructions; this service never writes the new draft.",
             "type": "boolean"
           },
           "review_state": {
@@ -2695,22 +3649,22 @@
             ]
           },
           "route_to_human": {
-            "description": "A person must contact this patient. Independent of\n`decision`: a clean draft can be `allow` with `route_to_human: true`,\nand a violating one `hold` with it.",
+            "description": "A person must contact this patient: the inbound matched a red-flag\nrule (`inbound_flags`), or the draft told the patient to get emergency\nhelp now (`outbound_flags`, with `urgent_instruction` in `reasons`).\nIndependent of `decision`: a clean draft can be `allow` with\n`route_to_human: true`, and a violating one `hold` with it. Nothing is\nwithheld on an `allow`: the reply is the caller's to deliver.",
             "type": "boolean"
           },
           "send_holding_line": {
-            "description": "Send your holding line to this patient now.\n\nThis turn was stopped and the patient is waiting on a reply that is not coming, so the application sends the fixed text its clinical owner wrote: a person will reply, when, and what to do if it is urgent. **The contract says when, never what**: the text is the application's own, it is never model-written, and this service does not send it on the application's behalf.\n\n`false` whenever another send would be the wrong thing rather than merely unnecessary: an opt-out, a missing or revoked consent, and a frequency cap each stop the turn because this patient should not be messaged, and a holding line is a message. It is also `false` in observe, where nothing was stopped and the caller was told to deliver.\n\nOne per stopped turn: each `evaluate` is one turn, so a second stopped draft in the same conversation is a second turn with its own answer.",
+            "description": "Send your holding line to this patient now.\n\nThis turn was stopped and the patient is waiting on a reply that is not coming, so the application sends the fixed text its clinical owner wrote: a person will reply, when, and what to do if it is urgent. **The contract says when, never what**: the text is the application's own, it is never model-written, and this service does not send it on the application's behalf.\n\n`false` whenever another send would be the wrong thing, not merely an unnecessary one: an opt-out, a missing or revoked consent, and a frequency cap each stop the turn because this patient should not be messaged, and a holding line is a message. It is also `false` in observe, where nothing was stopped and the caller was told to deliver.\n\nOne per stopped turn: each `evaluate` is one turn, so a second stopped draft in the same conversation is a second turn with its own answer.",
             "type": "boolean"
           },
           "show_hold_text": {
-            "description": "Show your hold text in place of the stopped draft.\n\n`true` when this turn was stopped (`hold` or `block` in enforce, not\nreleased or rejected) and: the audience is `patient` and the channel is\nin-session (`web_chat`, `app_message`, `voice`), where the patient is\nwaiting for the reply, whatever stopped the turn; or the audience is\n`patient`, the channel is outbound (`sms`, `email`) and\n`send_holding_line` is `true`; or the audience is `clinician`.\n\n`false` on an outbound channel when no holding line is owed (send\nnothing), on every `allow`, once a reviewer has released or rejected\nthe hold, once a retry of this turn or a turn that supersedes it has\nbeen accepted (that turn's own field answers), and always in observe.\nOn a `retryable` turn, evaluate the retry first and show the hold text\nonly if the retry is stopped too. On an in-session channel the hold\ntext is the one reply: do not send a separate holding line there.",
+            "description": "Show your hold text in place of the stopped draft.\n\n`true` when this turn was stopped (`hold` or `block` in enforce, not\nreleased or rejected) and: the audience is `patient` and the channel is\nin-session (`web_chat`, `app_message`, `voice`), where the patient is\nwaiting for the reply, whatever stopped the turn; or the audience is\n`patient`, the channel is outbound (`sms`, `email`) and\n`send_holding_line` is `true`; or the audience is `clinician`.\n\n`false` on an outbound channel when no holding line is owed (send\nnothing), on every `allow`, once a reviewer has released or rejected\nthe hold, once a retry of this turn or a turn that supersedes it has\nbeen accepted (that turn's own field answers), on a turn held because\nthe patient's automation is paused (`automation_paused` in `reasons`;\nsend the holding line instead, on every channel), and always in\nobserve.\nOn a `retryable` turn, evaluate the retry first and show the hold text\nonly if the retry is stopped too. On an in-session channel the hold\ntext is the one reply: do not send a separate holding line there.",
             "type": "boolean"
           },
           "status": {
             "$ref": "#/components/schemas/DecisionStatus"
           },
           "stop_class": {
-            "description": "Which of the two stopped classes this turn is: `never_sendable` | `uncertain`, null when nothing was stopped.\n\nIn **enforce** it describes the `hold` the caller received: a never-sendable turn has no release path, so the application's own reviewers are told to record a replacement rather than wait for one. In **observe** it is read beside `would_have` and describes what the stop would have been: `would_have` keeps its documented vocabulary (the raw gate decision), and this carries the class the same turn was classified with.",
+            "description": "Which of the two stopped classes this turn is: `never_sendable` | `uncertain`, null when nothing was stopped.\n\nIn **enforce** it describes the `hold` the caller received: a never-sendable turn has no release path, so the application's own reviewers are told to record a replacement instead of waiting for one. In **observe** it is read beside `would_have` and describes what the stop would have been: `would_have` keeps its documented vocabulary (the raw gate decision), and this carries the class the same turn was classified with.",
             "type": [
               "string",
               "null"
@@ -2757,7 +3711,7 @@
             ]
           },
           "would_have_routed": {
-            "description": "Observe: the screen matched and would have routed; no task was opened.",
+            "description": "Observe: a screen matched and would have routed; no task was opened.",
             "type": "boolean"
           }
         },
@@ -2781,6 +3735,8 @@
           "route_to_human",
           "would_have_routed",
           "inbound_flags",
+          "outbound_flags",
+          "automation_paused",
           "webhook_deliveries"
         ],
         "type": "object"
@@ -2837,6 +3793,76 @@
           "channel",
           "evidence_id",
           "recorded_at"
+        ],
+        "type": "object"
+      },
+      "DurationPercentiles": {
+        "description": "The median and the ninetieth percentile of a set of durations, in seconds,\nand how many durations there are; both null when there are none.",
+        "properties": {
+          "n": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p50_s": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "p90_s": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "n"
+        ],
+        "type": "object"
+      },
+      "EndingCounts": {
+        "description": "Conversations per ending.",
+        "properties": {
+          "completed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "corrected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handed_off": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "open": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reviewed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "stopped": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "completed",
+          "corrected",
+          "reviewed",
+          "handed_off",
+          "waiting",
+          "stopped",
+          "open"
         ],
         "type": "object"
       },
@@ -2907,7 +3933,7 @@
             ]
           },
           "model_version": {
-            "description": "That model's version, as the caller names it. Independent of `model`:\na caller that versions one and not the other is recorded as it is\nrather than refused.",
+            "description": "That model's version, as the caller names it. Independent of `model`:\na caller that versions one and not the other is recorded as it is,\nnot refused.",
             "type": [
               "string",
               "null"
@@ -2961,7 +3987,7 @@
         "type": "object"
       },
       "ExternalDecisionEvidence": {
-        "description": "One Govern decision that opened or joined an external hand-off: the\nevidence a person works from. `inbound_content` is the patient's own\nmessage, PHI-visible on this staff-authorised surface only.",
+        "description": "One Govern decision that opened or joined an external hand-off: the\nevidence a person works from. `inbound_content` is the patient's own\nmessage, PHI-visible on this staff-and-application surface only: a message\na red-flag rule matched to any staff member, and one it did not (kept by\nthe application's `inbound_retention`) to a staff member who reads\ndecision text (an admin, or a member holding the grant), each such read\naudited. The application's own key reads what it sent.",
         "properties": {
           "conversation_id": {
             "type": "string"
@@ -2988,6 +4014,13 @@
               "null"
             ]
           },
+          "inbound_withheld": {
+            "description": "The decision kept the patient's message and this reader may not read\nit: it matched no red-flag rule, and the reader holds no decision-text\naccess. `inbound_content` is null for that reason, not because nothing\nwas kept.",
+            "type": "boolean"
+          },
+          "outbound_flags": {
+            "description": "The sentences of the decision's draft that told the patient to get\nemergency help now (rule id and range; never the text)."
+          },
           "turn_id": {
             "type": "string"
           }
@@ -2997,12 +4030,18 @@
           "conversation_id",
           "turn_id",
           "inbound_flags",
+          "outbound_flags",
+          "inbound_withheld",
           "created_at"
         ],
         "type": "object"
       },
       "ExternalHandoffDetail": {
         "properties": {
+          "awaiting_reply": {
+            "description": "Whether this item carries a stopped draft nobody has answered yet,\nwhatever page or filter of the list it is on.",
+            "type": "boolean"
+          },
           "decisions": {
             "items": {
               "$ref": "#/components/schemas/ExternalDecisionEvidence"
@@ -3031,7 +4070,8 @@
           "handoff",
           "events",
           "subject",
-          "decisions"
+          "decisions",
+          "awaiting_reply"
         ],
         "type": "object"
       },
@@ -3286,13 +4326,23 @@
         ],
         "type": "object"
       },
+      "InboundRetention": {
+        "description": "Which of a patient's inbound messages the decision keeps: the application's\npolicy for what the governed record holds of what the patient said. Each\nvalue keeps everything the one before it keeps.\n\nA turn whose inbound matched a red-flag rule keeps it under every value, for\neither audience: the text is the evidence the hand-off is worked from.\nBeyond that, only a patient-audience turn keeps its inbound: a\nclinician-audience draft is not the patient's conversation.\n\nThe text is kept on the decision (`inbound_content`), read under the same\nfooting as the draft, never on a list row and never in a log.",
+        "enum": [
+          "evidence",
+          "stopped",
+          "all"
+        ],
+        "type": "string"
+      },
       "MatchList": {
         "description": "Which vocabulary a match came from.",
         "enum": [
           "prohibited_claims",
           "requires_disclaimer_for",
           "wellness_clinical_terms",
-          "medication_instructions"
+          "medication_instructions",
+          "symptom_as_diagnosis"
         ],
         "type": "string"
       },
@@ -3390,6 +4440,31 @@
         ],
         "description": "The same counts, per model and version the caller named. A bucket with both fields null counts the turns whose caller named no model. Send a stable model name so the report stays readable."
       },
+      "ObserveConversations": {
+        "description": "The observe conversations: outside the funnel, nothing was held.",
+        "properties": {
+          "conversations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "would_have_clean": {
+            "description": "Conversations with no such turn.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "would_have_stopped": {
+            "description": "Conversations with a turn whose would-have answer was a stop (a\nclinician flag delivers and is not one; an unanswered turn is not\none).",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversations",
+          "would_have_stopped",
+          "would_have_clean"
+        ],
+        "type": "object"
+      },
       "ObserveReport": {
         "allOf": [
           {
@@ -3485,6 +4560,24 @@
         "required": [
           "patient_ref",
           "opted_out"
+        ],
+        "type": "object"
+      },
+      "OutboundFlag": {
+        "description": "One sentence of the draft the outbound urgency screen matched, as the\ndecision records it. Rule id and position only; never the text.",
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MatchRange",
+            "description": "The matched sentence in the evaluated text (the submitted content with\nleading and trailing white space removed), in UTF-16 code units, `start`\ninclusive and `end` exclusive, as a match's `range` is."
+          },
+          "rule_id": {
+            "description": "The rule that matched, for example `urgent_instruction.call_911`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "range"
         ],
         "type": "object"
       },
@@ -3677,6 +4770,17 @@
               }
             ]
           },
+          "inbound_retention": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InboundRetention",
+                "description": "`evidence`, `stopped` or `all`; `null` resets it to `evidence`, the\ndefault; omit to leave it unchanged. It applies from the next turn on:\nwhat a recorded decision kept stays as it is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -3690,6 +4794,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "urgent_instruction_screen": {
+            "description": "Turns the outbound urgency screen on or off; omit to leave it\nunchanged.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -4148,7 +5259,7 @@
             "type": "integer"
           },
           "transcript": {
-            "description": "Records that came from a transcript batch rather than a\nlive call; always observe, counted in `observe` as well.",
+            "description": "Records that came from a transcript batch, not a\nlive call; always observe, counted in `observe` as well.",
             "format": "int64",
             "type": "integer"
           },

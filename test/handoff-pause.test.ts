@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { isAutomationPaused } from "../src/index";
 import type { HandoffRef, WireCareHandoff, WireDecision } from "../src/types";
 import { parseEvent } from "../src/webhook";
-import { DECISION_ID, DRAFT, decisionView, fetchMock, jsonResponse, makeClient } from "./helpers";
+import { DECISION_ID, DRAFT, HOLD, decisionView, fetchMock, jsonResponse, makeClient, outcomeTrail } from "./helpers";
 
 const HANDOFF_ID = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
 const RESUMED_AT = "2026-09-18T00:00:00Z";
@@ -107,6 +107,156 @@ describe("a hand-off pauses automation only when it says so", () => {
     expect(isAutomationPaused({ ...ref, automationResumedAt: RESUMED_AT })).toBe(false);
     expect(isAutomationPaused(null)).toBe(false);
     expect(isAutomationPaused(undefined)).toBe(false);
+  });
+});
+
+describe("the decision says the hand-off pauses this patient", () => {
+  /**
+   * A turn held for the pause, as the API answers it: the holding line is
+   * owed on every channel, and `show_hold_text` is false.
+   */
+  const pausedHold = (channel: string, overrides: Record<string, unknown> = {}) =>
+    decisionView({
+      decision: "hold",
+      channel,
+      reasons: ["automation_paused"],
+      stop_class: "uncertain",
+      send_holding_line: true,
+      show_hold_text: false,
+      automation_paused: true,
+      handoff: wireRef({}),
+      ...overrides,
+    } as unknown as Partial<WireDecision>);
+  const ctxFor = (channel: string) => ({ conversationId: "conv-1", turnId: "turn-1", channel, audience: "patient", patientRef: "patient-42" }) as Parameters<ReturnType<typeof makeClient>["guard"]>[1];
+
+  it("maps automation_paused to automationPaused, and absent reads as false", async () => {
+    const { fetch } = fetchMock(() => jsonResponse(200, pausedHold("web_chat")));
+    const decision = await makeClient(fetch).evaluate({ conversationId: "conv-1", turnId: "turn-1", channel: "web_chat", audience: "patient", content: DRAFT });
+    expect(decision.automationPaused).toBe(true);
+    expect(decision.reasons).toEqual(["automation_paused"]);
+    expect(decision.retryable).toBe(false);
+    const older = decisionView();
+    delete (older as { automation_paused?: unknown }).automation_paused;
+    const { fetch: olderFetch } = fetchMock(() => jsonResponse(200, older));
+    const fromOlder = await makeClient(olderFetch).evaluate({ conversationId: "conv-1", turnId: "turn-2", channel: "web_chat", audience: "patient", content: DRAFT });
+    expect(fromOlder.automationPaused).toBe(false);
+  });
+
+  for (const channel of ["web_chat", "app_message", "voice", "sms", "email", "fax"]) {
+    it(`a paused hold on ${channel}: the hold message is the holding line, handed over as text`, async () => {
+      const { fetch } = fetchMock(() => jsonResponse(200, pausedHold(channel)));
+      const result = await makeClient(fetch).guard(() => DRAFT, ctxFor(channel));
+      expect(result.held).toBe(true);
+      expect(result.reasons).toEqual(["automation_paused"]);
+      expect(result.text).toBe(HOLD);
+      expect(result.showHoldText).toBe(true);
+      expect(result.sendHoldingLine).toBe(true);
+      expect(result.automationPaused).toBe(true);
+      expect(result.record!.showHoldText).toBe(true);
+      expect(result.record!.raw.show_hold_text).toBe(false);
+      expect(isAutomationPaused(result.handoff)).toBe(true);
+    });
+  }
+
+  it("a replayed paused turn shows the same reply again in session, and nothing more on an outbound or unknown channel", async () => {
+    for (const [channel, inSession] of [["web_chat", true], ["app_message", true], ["voice", true], ["sms", false], ["email", false], ["fax", false]] as const) {
+      const { fetch } = fetchMock(() => jsonResponse(200, pausedHold(channel)));
+      const govern = makeClient(fetch);
+      const first = await govern.guard(() => DRAFT, ctxFor(channel));
+      const replay = await govern.guard(() => DRAFT, ctxFor(channel));
+      expect([first.text, first.sendHoldingLine], channel).toEqual([HOLD, true]);
+      expect([replay.text, replay.sendHoldingLine, replay.showHoldText], channel).toEqual([inSession ? HOLD : "", false, inSession]);
+    }
+  });
+
+  it("shows nothing once a reviewer released or rejected the paused hold", async () => {
+    for (const review_state of ["released", "rejected"]) {
+      for (const channel of ["web_chat", "sms"]) {
+        const { fetch } = fetchMock(() => jsonResponse(200, pausedHold(channel, { review_state, send_holding_line: false })));
+        const result = await makeClient(fetch).guard(() => DRAFT, ctxFor(channel));
+        expect([result.text, result.showHoldText], `${review_state} ${channel}`).toEqual(["", false]);
+      }
+      // In session with the API's own send_holding_line still true: only the review state can hide it.
+      const { fetch } = fetchMock(() => jsonResponse(200, pausedHold("web_chat", { review_state, send_holding_line: true })));
+      const result = await makeClient(fetch).guard(() => DRAFT, ctxFor("web_chat"));
+      expect([result.text, result.showHoldText], `${review_state} web_chat, send_holding_line true`).toEqual(["", false]);
+    }
+  });
+
+  it("shows nothing once a later turn superseded the paused hold, where that turn answers", async () => {
+    const superseded = outcomeTrail([{ kind: "superseded", source: "supersedes", superseded_by: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f" }]);
+    const { fetch } = fetchMock(() => jsonResponse(200, pausedHold("web_chat", { outcome: superseded })));
+    const result = await makeClient(fetch).guard(() => DRAFT, ctxFor("web_chat"));
+    expect([result.text, result.showHoldText]).toEqual(["", false]);
+
+    // On sms the hold text is the holding line. `getDecision` arms it whatever the outcome, so the
+    // holding line is still on offer here and only the superseded outcome keeps the hold text hidden.
+    const sms = fetchMock(() => jsonResponse(200, pausedHold("sms", { outcome: superseded })));
+    const decision = await makeClient(sms.fetch).getDecision(DECISION_ID);
+    expect([decision.sendHoldingLine, decision.showHoldText]).toEqual([true, false]);
+  });
+
+  it("beside a do-not-message stop, a paused hold still shows the hold text in session, and nothing on an outbound channel", async () => {
+    for (const [channel, shown] of [["web_chat", true], ["sms", false]] as const) {
+      const { fetch } = fetchMock(() => jsonResponse(200, pausedHold(channel, { reasons: ["automation_paused", "opted_out"], send_holding_line: false })));
+      const result = await makeClient(fetch).guard(() => DRAFT, ctxFor(channel));
+      expect([result.text, result.showHoldText, result.sendHoldingLine], channel).toEqual([shown ? HOLD : "", shown, false]);
+    }
+  });
+
+  it("an explicit show_hold_text true from the API is read as on any other turn", async () => {
+    // Only a channel this version does not know tells the two paths apart: the ordinary rule takes the
+    // API's word that the channel is in-session; the pause rule would read it as outbound.
+    const view = pausedHold("fax", { reasons: ["automation_paused", "opted_out"], send_holding_line: false, show_hold_text: true });
+    const { fetch } = fetchMock(() => jsonResponse(200, view));
+    const result = await makeClient(fetch).guard(() => DRAFT, ctxFor("fax"));
+    expect([result.text, result.showHoldText, result.sendHoldingLine]).toEqual([HOLD, true, false]);
+  });
+
+  it("the reason code marks the pause: a hold with automation_paused true but other reasons keeps the API's answer", async () => {
+    // A stopped turn whose retry was accepted: the API keeps send_holding_line and says no hold text.
+    const { fetch } = fetchMock(() => jsonResponse(200, pausedHold("web_chat", { reasons: ["clinical_claim", "held_for_review"] })));
+    const result = await makeClient(fetch).guard(() => DRAFT, ctxFor("web_chat"));
+    expect([result.text, result.showHoldText, result.sendHoldingLine]).toEqual(["", false, true]);
+  });
+
+  it("describes the hand-off, not the answer: the turn that opened it is allowed and delivered", async () => {
+    const view = decisionView({ automation_paused: true, route_to_human: true, handoff: wireRef({}) } as unknown as Partial<WireDecision>);
+    const { fetch } = fetchMock(() => jsonResponse(200, view));
+    const result = await makeClient(fetch).guard(() => DRAFT, { conversationId: "conv-1", channel: "sms", audience: "patient", patientRef: "patient-42" });
+    expect(result.decision).toBe("allow");
+    expect(result.text).toBe(DRAFT);
+    expect(result.sendHoldingLine).toBe(false);
+    expect(result.automationPaused).toBe(true);
+  });
+});
+
+describe("the hand-off detail passes the new fields through", () => {
+  it("awaiting_reply on the detail, inbound_withheld and outbound_flags on its decisions", async () => {
+    const evidence = {
+      decision_id: DECISION_ID,
+      conversation_id: "conv-1",
+      turn_id: "turn-1",
+      inbound_flags: [],
+      outbound_flags: [{ rule_id: "urgent_instruction.call_911", range: { start: 0, end: 20 } }],
+      inbound_withheld: true,
+      inbound_content: null,
+      created_at: "2026-09-17T00:00:00Z",
+    };
+    const detail = {
+      environment_id: "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b",
+      handoff: row({}),
+      subject: { application_id: "5f0e1d2c-3b4a-4968-8776-655443322110", patient_ref_hash: "ab".repeat(32) },
+      events: [],
+      decisions: [evidence],
+      awaiting_reply: true,
+    };
+    const { fetch } = fetchMock(() => jsonResponse(200, detail));
+    const out = await makeClient(fetch).handoffs.get(HANDOFF_ID);
+    expect(out.awaiting_reply).toBe(true);
+    expect(out.decisions[0]!.inbound_withheld).toBe(true);
+    expect(out.decisions[0]!.inbound_content).toBeNull();
+    expect(out.decisions[0]!.outbound_flags).toEqual(evidence.outbound_flags);
   });
 });
 

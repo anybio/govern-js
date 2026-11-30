@@ -2,6 +2,24 @@
 
 All notable changes to `@anybio/govern` are recorded here. The format follows Keep a Changelog; versions follow Semantic Versioning. Until 1.0.0, a minor version may change the public surface.
 
+## 0.3.1
+
+### Added
+
+- Reason codes in `REASONS`: `symptom_as_diagnosis`, a content stop that can be `retryable`; `urgent_instruction`, a draft that told the patient to get emergency help now, which routes the patient to a person; and `automation_paused`, a turn held because an open hand-off pauses automated replies, where the holding line is owed on every channel.
+- `outboundFlags` and `automationPaused` on `Decision` and `GuardResult`: the sentences the urgency screen matched (rule id and range, never the text), and whether the hand-off pauses this patient. Types `OutboundFlag` and `WireOutboundFlag`.
+- `awaiting_reply` on the hand-off `govern.handoffs.get` returns, and `inbound_withheld` and `outbound_flags` on its decisions.
+- `spec/openapi.json` and the generated types follow the API document as of 2026-11-29.
+
+### Changed
+
+- A hold for the hand-off pause hands over the holding line as `text` in session, and as `text` on an outbound channel when `sendHoldingLine` is true, with `showHoldText` true. The adapters report it `released` like any hold text. If you sent your own holding line on a paused turn where `text` was empty and `sendHoldingLine` was true, remove that path: deliver `text`. The adapters now hand the hold message over and report it, so a `deliveredText` hook that also sends a line of its own on a paused turn would send two.
+- `inbound_flags` on a hand-off decision returned by `govern.handoffs.get` is `WireInboundFlag[]` (rule id and category), no longer `unknown`; `outbound_flags` there is `WireOutboundFlag[]`. A cast of either to an unrelated type no longer compiles.
+
+### Fixed
+
+- The README: `routeToHuman` is set for an inbound red flag or for the draft's urgent instruction, and `deliverableContent` is the draft as evaluated. The service never rewrites a draft.
+
 ## 0.3.0
 
 0.3.0 changes the outcome report and the decision's outcome, so this minor version changes the public surface. It needs an API that records the outcome event trail. `turnRef` and `supersedes` take effect once the API accepts them and are ignored before that. The README and `spec/openapi.json` carry the field rules.

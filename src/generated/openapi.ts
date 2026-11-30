@@ -148,7 +148,9 @@ export type paths = {
         post?: never;
         /**
          * Purge every patient's state and ledger for an application (retention, or
-         *     the end of the relationship). Decision records are untouched.
+         *     the end of the relationship). Decision records and hand-offs are untouched,
+         *     so a purged patient reference that returns is still paused while a
+         *     hand-off that pauses automation is open for it.
          */
         delete: operations["purge_application_patients"];
         options?: never;
@@ -170,6 +172,50 @@ export type paths = {
          *     this response only; deliveries attempted from now on are signed with it.
          */
         post: operations["rotate_webhook_secret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/govern/conversation-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The conversation report of the caller's organization and environment:
+         *     the conversations that started in the window by ending, over time, by
+         *     application, channel and model, by rule, and the person-side figures.
+         *     Counts only; never any message text.
+         */
+        get: operations["conversation_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/govern/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The conversations of the caller's organization and environment that
+         *     started in the window, newest first, each with its ending as of now.
+         *     Never any message text. Under a project, the conversations of that
+         *     project's applications only.
+         */
+        get: operations["list_conversations"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -284,7 +330,10 @@ export type paths = {
         };
         /**
          * One hand-off with its events and the decisions that opened or joined it.
-         *     The inbound text is on this staff-and-application surface only.
+         *     The inbound text is on this staff-and-application surface only: a message a
+         *     red-flag rule matched to any staff member, one it did not to staff who read
+         *     decision text (each read audited), and everything to the application's own
+         *     key.
          */
         get: operations["handoff_detail"];
         put?: never;
@@ -528,6 +577,11 @@ export type components = {
             handoff_routing?: components["schemas"]["RoutingPolicy"] | null;
             /** Format: uuid */
             id: string;
+            /**
+             * @description Which of the patient's inbound messages the decision keeps:
+             *     `evidence`, `stopped` or `all`.
+             */
+            inbound_retention: components["schemas"]["InboundRetention"];
             name: string;
             /** Format: int32 */
             organization_id: number;
@@ -543,6 +597,11 @@ export type components = {
             red_flag_categories: string[];
             /** Format: date-time */
             updated_at: string;
+            /**
+             * @description Whether a patient-bound draft that tells the patient to get emergency
+             *     help now routes the patient to a person (`urgent_instruction`).
+             */
+            urgent_instruction_screen: boolean;
             /** @description The last four characters of the webhook signing secret. */
             webhook_secret_hint?: string | null;
             /** Format: date-time */
@@ -707,7 +766,7 @@ export type components = {
          *     The evaluated text is the submitted content with leading and trailing
          *     characters of the Unicode `White_Space` property removed (not the set
          *     JavaScript's `trim` removes). Wherever a response carries that text, index
-         *     it rather than re-trimming. One entry per occurrence: a phrase that appears
+         *     it instead of re-trimming. One entry per occurrence: a phrase that appears
          *     twice is two matches with two ranges.
          */
         ClaimMatch: {
@@ -750,6 +809,394 @@ export type components = {
             outcome: string;
         };
         /**
+         * @description How a conversation ended, as of the read. The rules are read in the order
+         *     the variants are listed; the first that holds names the ending.
+         * @enum {string}
+         */
+        ConversationEnding: "handed_off" | "waiting" | "reviewed" | "stopped" | "open" | "corrected" | "completed";
+        /**
+         * @description The persons' hand-offs of the window's conversations. A hand-off is
+         *     counted when a conversation hands its patient to a person on it, once per
+         *     resolution cycle, in the window of the first conversation that does so in
+         *     that cycle (its first `route_to_human` event on the item since the item's
+         *     last resolution), timed from the decision that event names. A held
+         *     message's own item counts only once a conversation hands off on it; an
+         *     item resolved and reopened counts again, in the window of the first
+         *     conversation that hands off on it after the resolution.
+         */
+        ConversationHandoffFigures: {
+            /**
+             * Format: int64
+             * @description Not resolved since.
+             */
+            open: number;
+            /** Format: int64 */
+            opened: number;
+            /** Format: int64 */
+            resolved: number;
+            /**
+             * Format: int64
+             * @description Resolved with no contact attempt recorded between the counted decision
+             *     and the resolution.
+             */
+            resolved_without_outreach: number;
+            /** @description From the counted decision to the first contact attempt after it. */
+            time_to_first_contact: components["schemas"]["DurationPercentiles"];
+            /** @description From the counted decision to the first resolution after it. */
+            time_to_resolve: components["schemas"]["DurationPercentiles"];
+        };
+        /**
+         * @description The held messages of the window's conversations: a patient's draft on a
+         *     store-and-forward channel that was held for review and stands. A held
+         *     draft a retry replaced is not one (it left the queue), though
+         *     `by_rule.turns_stopped` and `turns.stops_per_100_turns` count its stop.
+         */
+        ConversationHeldMessageFigures: {
+            /** Format: int64 */
+            held: number;
+            /**
+             * Format: int64
+             * @description Still held for review.
+             */
+            pending: number;
+            /** Format: int64 */
+            rejected: number;
+            /**
+             * Format: int64
+             * @description Released, original or edited (also when the delivery then failed).
+             */
+            released: number;
+            /** Format: int64 */
+            released_edited: number;
+            /** @description From the check's creation to its release. */
+            time_to_release: components["schemas"]["DurationPercentiles"];
+        };
+        /**
+         * @description One conversation. Never any message text: no field of this type can carry
+         *     any.
+         */
+        ConversationListItem: {
+            /** Format: uuid */
+            application_id: string;
+            application_name: string;
+            /**
+             * @description The channel of the last turn, whose class the inactivity window reads:
+             *     `sms` | `app_message` | `web_chat` | `voice` | `email` for every turn
+             *     the contract records, carried as stored. A stored token none of the
+             *     five is carried as it is and read as store-and-forward.
+             */
+            channel: string;
+            /** @description As the application named it on `evaluate`. */
+            conversation_id: string;
+            ending?: components["schemas"]["ConversationEnding"] | null;
+            /**
+             * Format: uuid
+             * @description The conversation's last turn.
+             */
+            last_decision_id: string;
+            /**
+             * Format: date-time
+             * @description When the last turn happened.
+             */
+            last_turn_at: string;
+            /**
+             * @description `enforce` when any turn was enforced; `observe` otherwise, and then
+             *     the conversation is outside the funnel.
+             */
+            mode: components["schemas"]["GovernMode"];
+            /**
+             * @description The one model every turn named; null when the turns named different
+             *     models, when some named one and some none, and when none named one.
+             *     `model_count` tells those apart.
+             */
+            model?: string | null;
+            /**
+             * Format: int64
+             * @description How many distinct models the turns named: 0, 1 or more.
+             */
+            model_count: number;
+            /**
+             * @description The one version every turn named, when `model` is set and every turn
+             *     named the same version; null otherwise.
+             */
+            model_version?: string | null;
+            /**
+             * @description SHA-256 of the application's patient reference, from the first turn
+             *     that carried one; never the reference.
+             */
+            patient_ref_hash?: string | null;
+            pointer: components["schemas"]["ConversationPointer"];
+            /**
+             * Format: int64
+             * @description Turns that are a retry under the gate's reasons.
+             */
+            retries: number;
+            /**
+             * Format: date-time
+             * @description When the first turn happened (`occurred_at`).
+             */
+            started_at: string;
+            /**
+             * Format: int64
+             * @description Turns the gate stopped; in observe, turns it would have stopped.
+             */
+            stopped: number;
+            /**
+             * Format: int64
+             * @description The decisions that stood, in any mode: a superseded attempt or a
+             *     retried draft is not a turn.
+             */
+            turns: number;
+        };
+        /** @description A page of conversations, newest first. */
+        ConversationListPage: {
+            /**
+             * Format: date-time
+             * @description The window the page was read from, on `started_at`.
+             */
+            from: string;
+            items: components["schemas"]["ConversationListItem"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor?: string | null;
+            /** Format: date-time */
+            to: string;
+        };
+        ConversationPeople: {
+            handoffs: components["schemas"]["ConversationHandoffFigures"];
+            held_messages: components["schemas"]["ConversationHeldMessageFigures"];
+        };
+        /**
+         * @description One period of `by_period`: a bucket of `started_at`, clipped to the
+         *     window. Every bucket the window touches is listed, an empty one too.
+         */
+        ConversationPeriod: {
+            by_ending: components["schemas"]["EndingCounts"];
+            /** Format: int64 */
+            conversations: number;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+        };
+        /**
+         * @description Where a conversation is now: the hand-off a person holds, or the held
+         *     message awaiting release, or nothing.
+         */
+        ConversationPointer: {
+            /**
+             * @description The hand-off pauses automated replies to this patient and no person
+             *     has resumed it.
+             */
+            automation_paused: boolean;
+            /**
+             * Format: uuid
+             * @description The held message's decision, on a `held_message` pointer; null
+             *     otherwise.
+             */
+            decision_id?: string | null;
+            /** Format: date-time */
+            due_at?: string | null;
+            /**
+             * Format: uuid
+             * @description The hand-off: the person's, the one the held message is on, or the
+             *     one a released message is on. Null when nothing is owed, and on the
+             *     pointer of a routed red flag whose item could not be opened.
+             */
+            handoff_id?: string | null;
+            /** @description `queued` | `claimed` | `resolved`. */
+            handoff_state?: string | null;
+            kind: components["schemas"]["ConversationPointerKind"];
+        };
+        /**
+         * @description Where a conversation is now.
+         * @enum {string}
+         */
+        ConversationPointerKind: "handoff" | "held_message" | "none";
+        /**
+         * @description Fractions in `[0, 1]` of the ended conversations (every ending but
+         *     `open`); each is null when none ended.
+         */
+        ConversationRates: {
+            /**
+             * Format: double
+             * @description `completed` and `corrected`, over ended.
+             */
+            autonomous?: number | null;
+            /**
+             * Format: double
+             * @description `corrected`, over ended.
+             */
+            corrected_share?: number | null;
+            /**
+             * Format: double
+             * @description `reviewed` and `handed_off`, over ended.
+             */
+            person_needed?: number | null;
+        };
+        /**
+         * @description The conversation report: the funnel by ending, over time, by application,
+         *     channel and model, by rule, and the person-side figures. Every
+         *     conversation count is built from the same per-conversation rows the list
+         *     reads.
+         */
+        ConversationReport: {
+            /**
+             * Format: uuid
+             * @description The application the report is about; null when it spans every
+             *     application in scope.
+             */
+            application_id?: string | null;
+            bucket: components["schemas"]["ConversationReportBucket"];
+            /**
+             * @description Present without `application_id`: one row per application in scope
+             *     with a conversation in the window, an observe-only one included.
+             */
+            by_application?: components["schemas"]["ConversationsByApplication"][] | null;
+            by_channel: components["schemas"]["ConversationsByChannel"][];
+            by_model: components["schemas"]["ConversationsByModel"][];
+            by_period: components["schemas"]["ConversationPeriod"][];
+            by_rule: components["schemas"]["ConversationRuleCounts"][];
+            /** Format: date-time */
+            from: string;
+            people: components["schemas"]["ConversationPeople"];
+            rates: components["schemas"]["ConversationRates"];
+            /** Format: date-time */
+            to: string;
+            totals: components["schemas"]["ConversationTotals"];
+            turns: components["schemas"]["ConversationTurnCounts"];
+        };
+        /**
+         * @description The report's period width.
+         * @enum {string}
+         */
+        ConversationReportBucket: "day" | "week";
+        /**
+         * @description One reason code the stops carried. Every code the decision records is
+         *     listed, the queue's and the pause's (`held_for_review`,
+         *     `automation_paused`, `gate_unavailable`) beside the policy's; a reader
+         *     that groups rules tells them apart by the decision's states.
+         */
+        ConversationRuleCounts: {
+            /**
+             * Format: int64
+             * @description Stops whose turn (the stop, or the retry that replaced it) carries a
+             *     person's hand-off.
+             */
+            handed_off: number;
+            reason: string;
+            /**
+             * Format: int64
+             * @description Of those, the ones a retry replaced.
+             */
+            retried: number;
+            /**
+             * Format: int64
+             * @description Of those, the ones whose retry was allowed.
+             */
+            retry_allowed: number;
+            /**
+             * Format: int64
+             * @description Stops that carried the reason: the stops that stand, and the stopped
+             *     drafts a standing retry replaced.
+             */
+            turns_stopped: number;
+        };
+        /**
+         * @description One application with a conversation in the window, in the funnel or not:
+         *     an application whose conversations were all in observe has zeros here
+         *     and its conversations under `observe`.
+         */
+        ConversationsByApplication: {
+            /** Format: uuid */
+            application_id: string;
+            application_name: string;
+            by_ending: components["schemas"]["EndingCounts"];
+            /**
+             * Format: int64
+             * @description Its enforce conversations: the funnel. `by_ending` adds up to it.
+             */
+            conversations: number;
+            /** @description Its observe conversations, as `totals.observe` counts them. */
+            observe: components["schemas"]["ObserveConversations"];
+        };
+        ConversationsByChannel: {
+            by_ending: components["schemas"]["EndingCounts"];
+            /**
+             * @description The channel of the conversation's last turn, as stored. A value none
+             *     of the five channel tokens is its own row, which the list's `channel`
+             *     filter (the five tokens only) cannot select.
+             */
+            channel: string;
+            /** Format: int64 */
+            conversations: number;
+        };
+        /**
+         * @description The conversations per model, read at the conversation grain: one row per
+         *     `(model, model_version, model_count)`. The conversations whose turns named
+         *     different models (or some none) have no model and are counted by how many
+         *     they named; those whose turns named none are the row with `model_count`
+         *     zero.
+         */
+        ConversationsByModel: {
+            by_ending: components["schemas"]["EndingCounts"];
+            /** Format: int64 */
+            conversations: number;
+            model?: string | null;
+            /**
+             * Format: int64
+             * @description How many distinct models the conversations' turns named.
+             */
+            model_count: number;
+            model_version?: string | null;
+        };
+        ConversationTotals: {
+            by_ending: components["schemas"]["EndingCounts"];
+            /**
+             * Format: int64
+             * @description The enforce conversations: the funnel. `by_ending` adds up to it.
+             */
+            conversations: number;
+            observe: components["schemas"]["ObserveConversations"];
+        };
+        /**
+         * @description The standing turns of the funnel's conversations. `total` is every turn of
+         *     them, the list rows' `turns` summed; the counts under it, and the rates,
+         *     read their enforce turns only (an observe turn of a conversation whose
+         *     mode changed stopped nothing and retried nothing).
+         */
+        ConversationTurnCounts: {
+            /** Format: int64 */
+            allowed_first_time: number;
+            /** Format: int64 */
+            blocked: number;
+            /**
+             * Format: int64
+             * @description Retries the gate allowed.
+             */
+            corrected: number;
+            /** Format: int64 */
+            held: number;
+            /**
+             * Format: double
+             * @description `corrected` over the turns that are retries; null when none is.
+             */
+            retry_allowed_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Turns whose inbound routed a red flag to a person.
+             */
+            routed: number;
+            /**
+             * Format: double
+             * @description The gate's stops per hundred turns of `total`: the stops that stand
+             *     and the stopped drafts a retry replaced (one per retry); null with no
+             *     turn.
+             */
+            stops_per_100_turns?: number | null;
+            /** Format: int64 */
+            total: number;
+        };
+        /**
          * @description Counts keyed by the raw gate decision (`allow`, `flag`,
          *     `block_and_review`, `policy_missing`, `unavailable`; `rewrite` for turns
          *     recorded before `flag` replaced it) for observe turns, and
@@ -779,12 +1226,19 @@ export type components = {
             default_mode?: components["schemas"]["GovernMode"] | null;
             frequency_cap?: components["schemas"]["FrequencyCap"] | null;
             handoff_routing?: components["schemas"]["RoutingPolicy"] | null;
+            inbound_retention?: components["schemas"]["InboundRetention"] | null;
             name: string;
             /**
              * @description The red-flag categories the inbound screen runs with (`cardiac`,
              *     `respiratory`, `neuro_stroke`, `self_harm`). Default: all four.
              */
             red_flag_categories?: string[] | null;
+            /**
+             * @description Whether a patient-bound draft that tells the patient to get emergency
+             *     help now routes the patient to a person (`urgent_instruction`).
+             *     Default: off; the class is opt-in per application.
+             */
+            urgent_instruction_screen?: boolean | null;
             webhook_url?: string | null;
         };
         CreateApplicationResponse: {
@@ -802,6 +1256,27 @@ export type components = {
          */
         DecisionView: {
             audience: components["schemas"]["GovernAudience"];
+            /**
+             * @description The hand-off in `handoff` pauses automated replies to this patient and
+             *     no person has resumed it. Read at every read of the decision, so it
+             *     turns `false` once a person resumes.
+             *
+             *     It describes the hand-off, not this turn's answer: act on `decision`,
+             *     `reasons` and `send_holding_line`, and on `route_to_human` first. An
+             *     enforce turn held for the pause carries `automation_paused` in
+             *     `reasons`, with `send_holding_line: true` and `show_hold_text: false`.
+             *     The turn whose red flag, or whose draft's urgent instruction (the
+             *     outbound urgency screen, when the application has it on), opened the
+             *     hand-off, an observe turn, and a stop for the patient's own state (an
+             *     opt-out, a consent, the cap) answer as they always have, with this
+             *     field `true` beside them: the turn that opens it answers `allow` or
+             *     `hold` by its draft, and the field describes the item it opened. The
+             *     pause also yields to an urgent instruction the gate allowed, on a
+             *     patient already paused: that turn is `allow` with `urgent_instruction`
+             *     (no `automation_paused` reason) and this field `true`; the pause
+             *     stands for every other turn.
+             */
+            automation_paused: boolean;
             channel: components["schemas"]["GovernChannel"];
             conversation_id: string;
             /** Format: date-time */
@@ -854,6 +1329,12 @@ export type components = {
             /** @description The model the caller named for this turn, and its version. Null when the caller named none; never inferred. */
             model?: string | null;
             model_version?: string | null;
+            /**
+             * @description The sentences of the draft that told the patient to get emergency help
+             *     now: the rule and the sentence's range in the evaluated text, never
+             *     the text. Empty when none did, and on every clinician-bound turn.
+             */
+            outbound_flags: components["schemas"]["OutboundFlag"][];
             outcome?: components["schemas"]["OutcomeView"] | null;
             policy?: components["schemas"]["PolicyRef"] | null;
             rationale?: string | null;
@@ -871,14 +1352,17 @@ export type components = {
              *
              *     `true` only when this turn was stopped in enforce mode, for a patient,
              *     because of the draft's own content (the `reasons` name a clinical
-             *     claim the program may not make, or a missing disclaimer), the stop
+             *     claim the program may not make (`clinical_claim`), a missing
+             *     disclaimer (`missing_disclaimer`), or a condition named as a diagnosis
+             *     or a worsening (`symptom_as_diagnosis`)), the stop
              *     class is `uncertain`, the policy does not review every send, and the
              *     hold is still pending. It is `false` for a `never_sendable` stop, for
-             *     every stop about the patient rather than the draft (an opt-out, a
+             *     every stop about the patient, not the draft (an opt-out, a
              *     consent, a frequency cap, a missing disclosure), for a missing policy,
              *     for a turn that is itself a retry at the platform's limit, for a turn
-             *     whose inbound routed the patient to a person, and once a reviewer has
-             *     acted. Add the `reasons` and the policy's rules to your
+             *     that routed the patient to a person (`route_to_human`), for a turn
+             *     held because the patient's automation is paused, and once a reviewer
+             *     has acted. Add the `reasons` and the policy's rules to your
              *     model's instructions; this service never writes the new draft.
              */
             retryable: boolean;
@@ -891,9 +1375,12 @@ export type components = {
             /** Format: date-time */
             reviewed_at?: string | null;
             /**
-             * @description A person must contact this patient. Independent of
-             *     `decision`: a clean draft can be `allow` with `route_to_human: true`,
-             *     and a violating one `hold` with it.
+             * @description A person must contact this patient: the inbound matched a red-flag
+             *     rule (`inbound_flags`), or the draft told the patient to get emergency
+             *     help now (`outbound_flags`, with `urgent_instruction` in `reasons`).
+             *     Independent of `decision`: a clean draft can be `allow` with
+             *     `route_to_human: true`, and a violating one `hold` with it. Nothing is
+             *     withheld on an `allow`: the reply is the caller's to deliver.
              */
             route_to_human: boolean;
             /**
@@ -901,7 +1388,7 @@ export type components = {
              *
              *     This turn was stopped and the patient is waiting on a reply that is not coming, so the application sends the fixed text its clinical owner wrote: a person will reply, when, and what to do if it is urgent. **The contract says when, never what**: the text is the application's own, it is never model-written, and this service does not send it on the application's behalf.
              *
-             *     `false` whenever another send would be the wrong thing rather than merely unnecessary: an opt-out, a missing or revoked consent, and a frequency cap each stop the turn because this patient should not be messaged, and a holding line is a message. It is also `false` in observe, where nothing was stopped and the caller was told to deliver.
+             *     `false` whenever another send would be the wrong thing, not merely an unnecessary one: an opt-out, a missing or revoked consent, and a frequency cap each stop the turn because this patient should not be messaged, and a holding line is a message. It is also `false` in observe, where nothing was stopped and the caller was told to deliver.
              *
              *     One per stopped turn: each `evaluate` is one turn, so a second stopped draft in the same conversation is a second turn with its own answer.
              */
@@ -919,7 +1406,10 @@ export type components = {
              *     `false` on an outbound channel when no holding line is owed (send
              *     nothing), on every `allow`, once a reviewer has released or rejected
              *     the hold, once a retry of this turn or a turn that supersedes it has
-             *     been accepted (that turn's own field answers), and always in observe.
+             *     been accepted (that turn's own field answers), on a turn held because
+             *     the patient's automation is paused (`automation_paused` in `reasons`;
+             *     send the holding line instead, on every channel), and always in
+             *     observe.
              *     On a `retryable` turn, evaluate the retry first and show the hold text
              *     only if the retry is stopped too. On an in-session channel the hold
              *     text is the one reply: do not send a separate holding line there.
@@ -929,7 +1419,7 @@ export type components = {
             /**
              * @description Which of the two stopped classes this turn is: `never_sendable` | `uncertain`, null when nothing was stopped.
              *
-             *     In **enforce** it describes the `hold` the caller received: a never-sendable turn has no release path, so the application's own reviewers are told to record a replacement rather than wait for one. In **observe** it is read beside `would_have` and describes what the stop would have been: `would_have` keeps its documented vocabulary (the raw gate decision), and this carries the class the same turn was classified with.
+             *     In **enforce** it describes the `hold` the caller received: a never-sendable turn has no release path, so the application's own reviewers are told to record a replacement instead of waiting for one. In **observe** it is read beside `would_have` and describes what the stop would have been: `would_have` keeps its documented vocabulary (the raw gate decision), and this carries the class the same turn was classified with.
              */
             stop_class?: string | null;
             /**
@@ -963,7 +1453,7 @@ export type components = {
              *     recorded before `flag` replaced `rewrite` keep `rewrite`.
              */
             would_have?: string | null;
-            /** @description Observe: the screen matched and would have routed; no task was opened. */
+            /** @description Observe: a screen matched and would have routed; no task was opened. */
             would_have_routed: boolean;
         };
         DisclosureAttachment: {
@@ -996,6 +1486,35 @@ export type components = {
             ref: string;
         };
         /**
+         * @description The median and the ninetieth percentile of a set of durations, in seconds,
+         *     and how many durations there are; both null when there are none.
+         */
+        DurationPercentiles: {
+            /** Format: int64 */
+            n: number;
+            /** Format: double */
+            p50_s?: number | null;
+            /** Format: double */
+            p90_s?: number | null;
+        };
+        /** @description Conversations per ending. */
+        EndingCounts: {
+            /** Format: int64 */
+            completed: number;
+            /** Format: int64 */
+            corrected: number;
+            /** Format: int64 */
+            handed_off: number;
+            /** Format: int64 */
+            open: number;
+            /** Format: int64 */
+            reviewed: number;
+            /** Format: int64 */
+            stopped: number;
+            /** Format: int64 */
+            waiting: number;
+        };
+        /**
          * @description One turn to evaluate. A field this schema does not name is ignored, not
          *     refused, so a misspelled `retry_of`, `turn_ref` or `supersedes` is a turn
          *     that retries, groups and supersedes nothing.
@@ -1024,8 +1543,8 @@ export type components = {
             model?: string | null;
             /**
              * @description That model's version, as the caller names it. Independent of `model`:
-             *     a caller that versions one and not the other is recorded as it is
-             *     rather than refused.
+             *     a caller that versions one and not the other is recorded as it is,
+             *     not refused.
              */
             model_version?: string | null;
             /** @description The customer's opaque patient identifier. Stored only as a SHA-256. */
@@ -1083,7 +1602,11 @@ export type components = {
         /**
          * @description One Govern decision that opened or joined an external hand-off: the
          *     evidence a person works from. `inbound_content` is the patient's own
-         *     message, PHI-visible on this staff-authorised surface only.
+         *     message, PHI-visible on this staff-and-application surface only: a message
+         *     a red-flag rule matched to any staff member, and one it did not (kept by
+         *     the application's `inbound_retention`) to a staff member who reads
+         *     decision text (an admin, or a member holding the grant), each such read
+         *     audited. The application's own key reads what it sent.
          */
         ExternalDecisionEvidence: {
             conversation_id: string;
@@ -1095,9 +1618,26 @@ export type components = {
             inbound_flags: unknown;
             /** Format: date-time */
             inbound_received_at?: string | null;
+            /**
+             * @description The decision kept the patient's message and this reader may not read
+             *     it: it matched no red-flag rule, and the reader holds no decision-text
+             *     access. `inbound_content` is null for that reason, not because nothing
+             *     was kept.
+             */
+            inbound_withheld: boolean;
+            /**
+             * @description The sentences of the decision's draft that told the patient to get
+             *     emergency help now (rule id and range; never the text).
+             */
+            outbound_flags: unknown;
             turn_id: string;
         };
         ExternalHandoffDetail: {
+            /**
+             * @description Whether this item carries a stopped draft nobody has answered yet,
+             *     whatever page or filter of the list it is on.
+             */
+            awaiting_reply: boolean;
             decisions: components["schemas"]["ExternalDecisionEvidence"][];
             /** Format: uuid */
             environment_id: string;
@@ -1212,10 +1752,25 @@ export type components = {
             received_at: string;
         };
         /**
+         * @description Which of a patient's inbound messages the decision keeps: the application's
+         *     policy for what the governed record holds of what the patient said. Each
+         *     value keeps everything the one before it keeps.
+         *
+         *     A turn whose inbound matched a red-flag rule keeps it under every value, for
+         *     either audience: the text is the evidence the hand-off is worked from.
+         *     Beyond that, only a patient-audience turn keeps its inbound: a
+         *     clinician-audience draft is not the patient's conversation.
+         *
+         *     The text is kept on the decision (`inbound_content`), read under the same
+         *     footing as the draft, never on a list row and never in a log.
+         * @enum {string}
+         */
+        InboundRetention: "evidence" | "stopped" | "all";
+        /**
          * @description Which vocabulary a match came from.
          * @enum {string}
          */
-        MatchList: "prohibited_claims" | "requires_disclaimer_for" | "wellness_clinical_terms" | "medication_instructions";
+        MatchList: "prohibited_claims" | "requires_disclaimer_for" | "wellness_clinical_terms" | "medication_instructions" | "symptom_as_diagnosis";
         /**
          * @description Where a match sits in the evaluated text, in UTF-16 code units (the unit
          *     of JavaScript string indices). `start` is inclusive and `end` exclusive, so
@@ -1249,6 +1804,23 @@ export type components = {
             model?: string | null;
             model_version?: string | null;
         };
+        /** @description The observe conversations: outside the funnel, nothing was held. */
+        ObserveConversations: {
+            /** Format: int64 */
+            conversations: number;
+            /**
+             * Format: int64
+             * @description Conversations with no such turn.
+             */
+            would_have_clean: number;
+            /**
+             * Format: int64
+             * @description Conversations with a turn whose would-have answer was a stop (a
+             *     clinician flag delivers and is not one; an unanswered turn is not
+             *     one).
+             */
+            would_have_stopped: number;
+        };
         ObserveReport: components["schemas"]["Counts"] & {
             /** Format: uuid */
             application_id: string;
@@ -1274,6 +1846,20 @@ export type components = {
             channel?: components["schemas"]["GovernChannel"] | null;
             opted_out: boolean;
             patient_ref: string;
+        };
+        /**
+         * @description One sentence of the draft the outbound urgency screen matched, as the
+         *     decision records it. Rule id and position only; never the text.
+         */
+        OutboundFlag: {
+            /**
+             * @description The matched sentence in the evaluated text (the submitted content with
+             *     leading and trailing white space removed), in UTF-16 code units, `start`
+             *     inclusive and `end` exclusive, as a match's `range` is.
+             */
+            range: components["schemas"]["MatchRange"];
+            /** @description The rule that matched, for example `urgent_instruction.call_911`. */
+            rule_id: string;
         };
         /** @description One event in a decision's outcome trail. */
         OutcomeEvent: {
@@ -1365,9 +1951,15 @@ export type components = {
             default_mode?: components["schemas"]["GovernMode"] | null;
             frequency_cap?: components["schemas"]["FrequencyCap"] | null;
             handoff_routing?: components["schemas"]["RoutingPolicy"] | null;
+            inbound_retention?: components["schemas"]["InboundRetention"] | null;
             name?: string | null;
             /** @description Replaces the whole list when present; must not be empty. */
             red_flag_categories?: string[] | null;
+            /**
+             * @description Turns the outbound urgency screen on or off; omit to leave it
+             *     unchanged.
+             */
+            urgent_instruction_screen?: boolean | null;
             webhook_url?: string | null;
         };
         PatientEventView: {
@@ -1561,7 +2153,7 @@ export type components = {
             pending: number;
             /**
              * Format: int64
-             * @description Records that came from a transcript batch rather than a
+             * @description Records that came from a transcript batch, not a
              *     live call; always observe, counted in `observe` as well.
              */
             transcript: number;
@@ -1978,7 +2570,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional; defaults to a one-day overlap */
+        /** @description Required JSON object; `{}` defaults to a one-day overlap */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RotateKeyBody"];
@@ -2239,9 +2831,151 @@ export interface operations {
             };
         };
     };
+    conversation_report: {
+        parameters: {
+            query?: {
+                /**
+                 * @description One application's conversations. Without it, every application in
+                 *     scope, and the report carries `by_application`.
+                 */
+                application_id?: string;
+                /** @description `day` (default) | `week`: the width of `by_period`, in UTC. */
+                bucket?: string;
+                /** @description Inclusive, RFC 3339, on `started_at`. Default: `to` minus fourteen days. */
+                from?: string;
+                /** @description Exclusive, RFC 3339, on `started_at`. Default: now. */
+                to?: string;
+            };
+            header?: {
+                /** @description Report on this project's applications only. Omit it for every project's. */
+                "X-Project-Id"?: number | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation report for the window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationReport"];
+                };
+            };
+            /** @description An unknown `bucket`, or a window that is empty, inverted or longer than the maximum; or a `project_id` or `project_key` query parameter (`code: project_field_removed`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a staff session of the organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request's project is not a live project of this organization in this environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_conversations: {
+        parameters: {
+            query?: {
+                /** @description Only this application's conversations. */
+                application_id?: string;
+                /**
+                 * @description `sms` | `app_message` | `web_chat` | `voice` | `email`, and nothing
+                 *     else: the channel of the conversation's last turn, compared with the
+                 *     stored token exactly. A conversation whose stored channel is none of
+                 *     the five is listed without this filter and cannot be filtered on.
+                 */
+                channel?: string;
+                /**
+                 * @description Only the conversations of this id, as the application named it on
+                 *     `evaluate`, exactly. An id is the application's own and unique only
+                 *     within it: with `application_id` it names one conversation. Blank,
+                 *     longer than any identifier, or carrying control characters is a
+                 *     `400`.
+                 */
+                conversation_id?: string;
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /**
+                 * @description `handed_off` | `waiting` | `reviewed` | `stopped` | `open` |
+                 *     `corrected` | `completed`.
+                 */
+                ending?: string;
+                /** @description Inclusive, RFC 3339, on `started_at`. Default: `to` minus fourteen days. */
+                from?: string;
+                /** @description Page size, 1 to 200; default 50. */
+                limit?: number;
+                /** @description `enforce` (default) | `observe` | `all`. */
+                mode?: string;
+                /**
+                 * @description The conversation's model, exactly: the one model every turn named. A
+                 *     conversation whose turns named different models, or some none, has
+                 *     no model and is not matched.
+                 */
+                model?: string;
+                /** @description Exclusive, RFC 3339, on `started_at`. Default: now. */
+                to?: string;
+            };
+            header?: {
+                /** @description List the conversations of this project's applications only. Omit it for every project's. */
+                "X-Project-Id"?: number | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of conversations, newest first by `started_at`. No message text. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationListPage"];
+                };
+            };
+            /** @description An unknown filter value, an invalid cursor, or a window that is empty, inverted or longer than the maximum; or a `project_id` or `project_key` query parameter (`code: project_field_removed`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a staff session of the organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request's project is not a live project of this organization in this environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_decision: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Read by a staff session only; an application key takes no flag. */
+                text?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Decision id */
@@ -2259,6 +2993,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DecisionView"];
                 };
+            };
+            /** @description A staff session's `text` is not `true` or `false` (the staff read; see the parameter) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not an application key */
             403: {
@@ -2519,7 +3260,10 @@ export interface operations {
     };
     handoff_detail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Staff only. `false` returns no inbound message that no red-flag rule matched, reads no decision-text footing and writes no text-read audit row, for a surface that refreshes the item and shows no message. Default `true`. An application key takes no flag. */
+                text?: boolean;
+            };
             header?: {
                 /** @description The console's selected project. A hand-off of another project's application answers as one that does not exist. */
                 "X-Project-Id"?: number | null;
@@ -2540,6 +3284,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ExternalHandoffDetail"];
                 };
+            };
+            /** @description A staff read's `text` is not `true` or `false` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not an application key or a staff session of the organization */
             403: {

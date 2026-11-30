@@ -76,6 +76,7 @@ export type {
   InboundFlag,
   InboundMessage,
   Mode,
+  OutboundFlag,
   Outcome,
   OutcomeEvent,
   OutcomeKind,
@@ -115,6 +116,7 @@ export type {
   WireHandoffList,
   WireHandoffRef,
   WireInboundFlag,
+  WireOutboundFlag,
   WireWebhookDelivery,
 } from "./types";
 

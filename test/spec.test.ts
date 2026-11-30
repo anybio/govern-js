@@ -170,6 +170,35 @@ describe("the hand-off pause and the reply still owed", () => {
   it("awaiting_reply is required on the hand-off list", () => {
     expect(doc.components.schemas.HandoffList!.required ?? []).toContain("awaiting_reply");
   });
+
+  // `WireHandoffDetail` marks these optional because the document requires
+  // them and an older server omits them; hold the document to that half.
+  it("awaiting_reply is required on the hand-off detail, inbound_withheld and outbound_flags on its decisions", () => {
+    expect(doc.components.schemas.ExternalHandoffDetail!.required ?? []).toContain("awaiting_reply");
+    for (const field of ["inbound_withheld", "outbound_flags"]) {
+      expect(doc.components.schemas.ExternalDecisionEvidence!.required ?? [], field).toContain(field);
+    }
+  });
+});
+
+describe("the outbound urgency screen and the pause on the decision", () => {
+  const doc = JSON.parse(readFileSync(resolve(root, "spec/openapi.json"), "utf8")) as {
+    components: { schemas: Record<string, { properties?: Record<string, unknown>; required?: string[] }> };
+  };
+
+  // `toDecision` reads both off the typed wire, and an absent field reads as
+  // empty or false: the document must keep them required, so absent can only
+  // mean an older server.
+  it("outbound_flags and automation_paused are required on the decision view", () => {
+    const view = doc.components.schemas.DecisionView!;
+    for (const field of ["outbound_flags", "automation_paused"]) expect(view.required ?? [], field).toContain(field);
+  });
+
+  it("an outbound flag is a rule id and a range, never text", () => {
+    const flag = doc.components.schemas.OutboundFlag!;
+    expect(Object.keys(flag.properties ?? {}).sort()).toEqual(["range", "rule_id"]);
+    expect([...(flag.required ?? [])].sort()).toEqual(["range", "rule_id"]);
+  });
 });
 
 describe("the reason codes the SDK publishes", () => {
@@ -182,6 +211,8 @@ describe("the reason codes the SDK publishes", () => {
       "medication_instruction",
       "missing_disclaimer",
       "clinical_claim",
+      "symptom_as_diagnosis",
+      "urgent_instruction",
       "review_required",
       "patient_rewrite_withheld",
       "disclosure_missing",
@@ -193,6 +224,7 @@ describe("the reason codes the SDK publishes", () => {
       "consent_revoked",
       "frequency_cap",
       "patient_state_unavailable",
+      "automation_paused",
     ];
     // The SDK's own three: one for a decision value it cannot read, one for
     // a call the API refused, one for a turn the API refused with 409.

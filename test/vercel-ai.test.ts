@@ -8,7 +8,7 @@ import {
   type LanguageModelCallOptions,
   type StreamPart,
 } from "../src/vercel-ai";
-import { DRAFT, HOLD, collect, decisionView, deferred, fetchMock, jsonResponse, makeClient, tick } from "./helpers";
+import { DRAFT, HOLD, collect, decisionView, deferred, fetchMock, jsonResponse, makeClient, outcomeTrail, tick } from "./helpers";
 
 /**
  * Join the text parts of a generate result. The middleware's own `textOf` is
@@ -110,6 +110,44 @@ describe("anybioGovern middleware: wrapGenerate", () => {
     expect(decisions).toEqual(["hold"]);
   });
 
+  it("hands over the holding line on a hold for the hand-off pause, on every channel, and reports it released", async () => {
+    for (const channel of ["web_chat", "app_message", "voice", "sms", "email"] as const) {
+      const paused = decisionView({ decision: "hold", channel, reasons: ["automation_paused"], send_holding_line: true, show_hold_text: false, automation_paused: true });
+      const { fetch, waitForCall } = fetchMock([() => jsonResponse(200, paused), () => jsonResponse(201, paused)]);
+      const middleware = withGovern({ govern: makeClient(fetch), channel, audience: "patient" });
+      const result = await middleware.wrapGenerate!({
+        doGenerate: async () => generateResult,
+        doStream: async () => ({ stream: streamOf([]) }),
+        params,
+        model: {} as WrapGenerateArgs["model"],
+      });
+      expect(textOf(result.content), channel).toBe(HOLD);
+      expect(result.providerMetadata?.[PROVIDER_METADATA_KEY], channel).toMatchObject({ held: true, sendHoldingLine: true, showHoldText: true, reasons: ["automation_paused"] });
+      const report = await waitForCall("outcome");
+      expect(report.json, channel).toEqual({ kind: "released", at: expect.any(String), content_hash: await sha256Hex(HOLD) });
+    }
+  });
+
+  it("a replayed paused turn in session hands over the holding line again, and reports nothing the second time", async () => {
+    const paused = decisionView({ decision: "hold", reasons: ["automation_paused"], send_holding_line: true, show_hold_text: false, automation_paused: true });
+    const replayed = { ...paused, outcome: outcomeTrail() };
+    const { fetch, calls, waitForCall } = fetchMock([() => jsonResponse(200, paused), () => jsonResponse(201, paused), () => jsonResponse(200, replayed)]);
+    const middleware = withGovern({ govern: makeClient(fetch), channel: "web_chat", audience: "patient" });
+    const call = () =>
+      middleware.wrapGenerate!({
+        doGenerate: async () => generateResult,
+        doStream: async () => ({ stream: streamOf([]) }),
+        params,
+        model: {} as WrapGenerateArgs["model"],
+      });
+    const first = await call();
+    await waitForCall("outcome");
+    const second = await call();
+    await tick();
+    expect([textOf(first.content), textOf(second.content)]).toEqual([HOLD, HOLD]);
+    expect(calls.filter((c) => c.url.pathname.endsWith("/outcome"))).toHaveLength(1);
+  });
+
   it("requires a conversation id from the options or providerOptions", async () => {
     const { fetch } = fetchMock(() => jsonResponse(200, decisionView()));
     const middleware = withGovern({ govern: makeClient(fetch), channel: "web_chat", audience: "patient" });
@@ -177,6 +215,20 @@ describe("anybioGovern middleware: wrapStream", () => {
     expect(finish.providerMetadata?.[PROVIDER_METADATA_KEY]).toMatchObject({ decision: "hold", held: true });
     await waitForCall("outcome");
     expect(calls[1]!.url.pathname).toContain("/outcome");
+  });
+
+  it("releases the holding line on a hold for the hand-off pause, on every channel, and reports it released", async () => {
+    for (const channel of ["web_chat", "app_message", "voice", "sms", "email"] as const) {
+      const paused = decisionView({ decision: "hold", channel, reasons: ["automation_paused"], send_holding_line: true, show_hold_text: false, automation_paused: true });
+      const { fetch, waitForCall } = fetchMock([() => jsonResponse(200, paused), () => jsonResponse(201, paused)]);
+      const middleware = withGovern({ govern: makeClient(fetch), channel, audience: "patient" });
+      const parts = await collect(await wrap(middleware, sourceParts(["Good news: this program cures ", "high blood pressure."])));
+      const deltas = parts.filter((p): p is Extract<StreamPart, { type: "text-delta" }> => p.type === "text-delta");
+      expect(deltas.map((d) => d.delta).join(""), channel).toBe(HOLD);
+      expect(JSON.stringify(parts), channel).not.toContain("cures");
+      const report = await waitForCall("outcome");
+      expect(report.json, channel).toEqual({ kind: "released", at: expect.any(String), content_hash: await sha256Hex(HOLD) });
+    }
   });
 
   it("replays the original parts for a patient audience on allow", async () => {
