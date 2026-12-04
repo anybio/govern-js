@@ -120,8 +120,8 @@ export async function send<T>(
 
     const retryable = response.status === 429 || response.status >= 500;
     const retryAfterMs = response.status === 429 ? parseRetryAfter(response.headers.get("retry-after")) : null;
-    const { kind, message } = await readError(response);
-    const detail = { status: response.status, kind, serverMessage: message, retryable, retryAfterMs };
+    const { kind, code, message } = await readError(response);
+    const detail = { status: response.status, kind, code, serverMessage: message, retryable, retryAfterMs };
     const failure = response.status === 409 ? new GovernConflictError(detail) : new GovernApiError(detail);
     lastError = failure;
     if (retryable && attempt < attempts) {
@@ -202,17 +202,21 @@ async function readJson<T>(response: Response): Promise<T> {
   }
 }
 
-async function readError(response: Response): Promise<{ kind: string | null; message: string | null }> {
+/** A machine-readable error code: a short token, nothing that could carry prose. */
+const ERROR_CODE = /^[A-Za-z0-9_.:-]{1,100}$/;
+
+async function readError(response: Response): Promise<{ kind: string | null; code: string | null; message: string | null }> {
   let text = "";
   try {
     text = await response.text();
   } catch {
-    return { kind: null, message: null };
+    return { kind: null, code: null, message: null };
   }
-  if (!text) return { kind: null, message: null };
+  if (!text) return { kind: null, code: null, message: null };
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     const kind = typeof parsed.kind === "string" ? parsed.kind : null;
+    const code = typeof parsed.code === "string" && ERROR_CODE.test(parsed.code) ? parsed.code : null;
     const message =
       typeof parsed.error_message === "string"
         ? parsed.error_message
@@ -221,9 +225,9 @@ async function readError(response: Response): Promise<{ kind: string | null; mes
           : typeof parsed.message === "string"
             ? parsed.message
             : null;
-    return { kind, message };
+    return { kind, code, message };
   } catch {
-    return { kind: null, message: null };
+    return { kind: null, code: null, message: null };
   }
 }
 

@@ -2,6 +2,29 @@
 
 All notable changes to `@anybio/govern` are recorded here. The format follows Keep a Changelog; versions follow Semantic Versioning. Until 1.0.0, a minor version may change the public surface.
 
+## 0.3.2
+
+### Added
+
+- `govern.endConversation(conversationId, { reason, at?, detail? })` records how a conversation ended: `completed`, `abandoned`, `handed_off` or `error`. It resolves with `{ recorded, reason, endedAt, raw }`; `recorded` is false when the same reason was already on record. `at` is sent only when given, and the API otherwise records the time it receives the end. A blank `detail` is sent as none; one with a control character, or over 200 characters, is a `GovernConfigError` before anything is sent. A different reason is a 409 (`GovernConflictError`, `code` `conversation_end_conflict`), a conversation the application never evaluated is a 404 (`code` `conversation_not_found`), and an `at` later than five minutes from now is a 422 (`code` `conversation_end_at_in_future`); none is retried. A client sends one call per conversation, and a later call resolves with the first result. Types `ConversationEndReason`, `EndConversationInput`, `ConversationEnd`, `WireConversationEndRequest` and `WireConversationEnd`.
+- `code` on `GovernApiError` and `GovernConflictError`: the server's machine-readable code for a refusal, on every route, or null when it sends none. Never part of `.message`.
+- `MAX_IDENTIFIER_CHARS` (256): the longest `patientRef`, `model`, `modelVersion` and caller-supplied `idempotencyKey` the API accepts, in code points, counted on the trimmed value.
+- The mock server in `examples/mock-server` implements the end route, the five-minute rule and the `detail` rules included; `GOVERN_MOCK_END_ROUTE=false` answers it as a server without the route does (404, no code). It records a patient's consent at `POST /api/v1/govern/patients/consent`; `GOVERN_MOCK_REQUIRE_CONSENT=true` blocks a patient-audience `voice` turn that carries none of the patient's words when no granted consent is on record (`consent_missing` or `consent_revoked`).
+- `spec/openapi.json` and the generated types follow the API document as of 2026-12-02.
+
+### Changed
+
+- `conversationId`, `turnId`, `turnRef` and `patientRef` are read as the API reads them: trimmed of Unicode white space at either end, with every check on what is left, and sent as given. Lengths are counted on the trimmed value, so a padded id the SDK refused for its length is now sent. A value that is blank once trimmed or carries a control character, and a `patientRef` over 256 characters, is a `GovernConfigError` naming the field before anything is sent, from every method that takes one. Where the API's 400 for it was thrown, or degraded by `guard` (a hold in enforce), the call now throws the `GovernConfigError`. In `withGovern` and `governed`, a `conversationId`, `turnId` or `patientRef` you pass that the API would refuse (blank, a control character, over its bound, or a `turnId` starting with `govern:`) is refused before the model runs. Where the middleware option does not supply one, a per-call `conversationId`, `turnId` or `patientRef` in `providerOptions.anybioGovern` that is neither a string nor null, which `withGovern` dropped (a random `turnId` taking the place of the one given), is refused the same way. Where its option does not supply one, `governed` refuses a per-call `conversationId`, `turnId` or `patientRef` in `configurable.anybioGovern` that is neither a string nor null before the model runs, as `withGovern` does; a `configurable.thread_id` that is not a string is ignored, as before.
+- `model` and `modelVersion` are trimmed as the API trims them, and one that is blank, over 256 characters, or carries a control character is left out.
+- The disclosure `ref` the client attaches, and the one `endConversation` it sends per conversation, are kept by the trimmed conversation id, so `" conv-1"` and `"conv-1"` are one conversation.
+- A caller-supplied `idempotencyKey` on `submitTranscripts`, `recordPatientConsent` and `recordPatientOptOut` is trimmed of Unicode white space at either end before it is sent; on `submitTranscripts` the API reads the key as sent. Once trimmed it must be visible ASCII (U+0020 to U+007E) and at most 256 characters; anything else is a `GovernConfigError` before anything is sent, a key padded with U+FEFF included (it is not white space; 0.3.1 trimmed it). Pass a key in that range, or none for the per-call default.
+- An `idempotencyKey` on `submitTranscripts`, `recordPatientConsent` and `recordPatientOptOut` that is neither a string nor null is a `GovernConfigError` naming the field before anything is sent; on 0.3.1 it was a `TypeError`.
+- The per-call option types accept `null` as none: `conversationId`, `turnId` and `patientRef` on `GovernConfigurable` (`@anybio/govern/langchain`) and on `GovernCallOptions` (`@anybio/govern/vercel-ai`) are typed `string | null`. No runtime change. Code that reads one of these fields from a `GovernCallOptions` or `GovernConfigurable` into a `string | undefined` now needs a null check, such as `?? undefined`.
+
+### Fixed
+
+- A `turnId` with a character above U+00FF no longer fails as a network error (a hold with `gate_unavailable` from `guard` in enforce): `Idempotency-Key` is the trimmed turn id, left out when it holds a character outside visible ASCII, and `turn_id` in the body still names the turn.
+
 ## 0.3.1
 
 ### Added

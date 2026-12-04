@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { sha256Hex } from "../src/crypto";
 import { GovernConfigError } from "../src/errors";
 import {
   PROVIDER_METADATA_KEY,
   withGovern,
+  type GovernCallOptions,
   type LanguageModelCallOptions,
   type StreamPart,
 } from "../src/vercel-ai";
@@ -159,6 +160,100 @@ describe("anybioGovern middleware: wrapGenerate", () => {
         model: {} as WrapGenerateArgs["model"],
       }),
     ).rejects.toBeInstanceOf(GovernConfigError);
+  });
+
+  it("refuses a patientRef the API would refuse before the model runs, naming where it came from", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    let modelRan = 0;
+    const perCall = (patientRef: unknown) =>
+      ({ prompt: [], providerOptions: { anybioGovern: { conversationId: "conv-1", turnId: "turn-1", patientRef } } }) as unknown as LanguageModelCallOptions;
+    const cases = [
+      { middleware: withGovern({ govern, channel: "web_chat", audience: "patient", patientRef: "pt\n1" }), params, message: /^withGovern: `patientRef` must not contain control characters/ },
+      { middleware: withGovern({ govern, channel: "web_chat", audience: "patient" }), params: perCall("p".repeat(257)), message: /^withGovern: `providerOptions\.anybioGovern\.patientRef` must be at most 256 characters/ },
+      // JSON allows a number there; it is refused, not dropped, so the turn is never evaluated without its patient.
+      { middleware: withGovern({ govern, channel: "web_chat", audience: "patient" }), params: perCall(4217), message: /^withGovern: `providerOptions\.anybioGovern\.patientRef` is required and must be a non-empty string/ },
+    ];
+    const failure = (run: PromiseLike<unknown>) => Promise.resolve(run).then(() => undefined, (e: unknown) => e);
+    for (const { middleware, params: callParams, message } of cases) {
+      const generated = await failure(
+        middleware.wrapGenerate!({
+          doGenerate: async () => (modelRan++, generateResult),
+          doStream: async () => (modelRan++, { stream: streamOf([]) }),
+          params: callParams,
+          model: {} as WrapGenerateArgs["model"],
+        }),
+      );
+      const streamed = await failure(
+        middleware.wrapStream!({
+          doGenerate: unusedGenerate,
+          doStream: async () => (modelRan++, { stream: streamOf(sourceParts([DRAFT])) }),
+          params: callParams,
+          model: {} as WrapStreamArgs["model"],
+        }),
+      );
+      for (const error of [generated, streamed]) {
+        expect(error).toBeInstanceOf(GovernConfigError);
+        expect((error as Error).message).toMatch(message);
+      }
+    }
+    expect([modelRan, calls.length]).toEqual([0, 0]);
+  });
+
+  /** A generate call with these per-call options: what it threw, and whether the model ran. */
+  async function generateWith(anybioGovern: Record<string, unknown>): Promise<{ error: unknown; modelRan: boolean; requests: number; sent: unknown[] }> {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    let modelRan = false;
+    const middleware = withGovern({ govern: makeClient(fetch), channel: "web_chat", audience: "patient" });
+    const error = await Promise.resolve(
+      middleware.wrapGenerate!({
+        doGenerate: async () => ((modelRan = true), generateResult),
+        doStream: async () => ({ stream: streamOf([]) }),
+        params: { prompt: [], providerOptions: { anybioGovern } } as unknown as LanguageModelCallOptions,
+        model: {} as WrapGenerateArgs["model"],
+      }),
+    ).then(() => undefined, (e: unknown) => e);
+    return { error, modelRan, requests: calls.length, sent: calls.map((call) => call.json) };
+  }
+
+  it("refuses a per-call conversationId that is not a string before the model runs, where it was dropped", async () => {
+    // JSON allows a number there. Dropped, the call failed for want of a conversation id, or took the option's.
+    const { error, modelRan, requests } = await generateWith({ conversationId: 4217, turnId: "turn-1" });
+    expect(error).toBeInstanceOf(GovernConfigError);
+    expect((error as Error).message).toMatch(/^withGovern: `providerOptions\.anybioGovern\.conversationId` is required and must be a non-empty string/);
+    expect([modelRan, requests]).toEqual([false, 0]);
+  });
+
+  it("refuses a per-call turnId that is not a string before the model runs, where a random id took its place", async () => {
+    // A random turn id in its place made the caller's retry a new turn, not a replay.
+    const { error, modelRan, requests } = await generateWith({ conversationId: "conv-1", turnId: 4217 });
+    expect(error).toBeInstanceOf(GovernConfigError);
+    expect((error as Error).message).toMatch(/^withGovern: `providerOptions\.anybioGovern\.turnId` is required and must be a non-empty string/);
+    expect([modelRan, requests]).toEqual([false, 0]);
+  });
+
+  it("refuses a per-call conversationId of 0 under its own name, not as a missing one", async () => {
+    const { error, modelRan, requests } = await generateWith({ conversationId: 0, turnId: "turn-1" });
+    expect(error).toBeInstanceOf(GovernConfigError);
+    expect((error as Error).message).toMatch(/^withGovern: `providerOptions\.anybioGovern\.conversationId` is required and must be a non-empty string/);
+    expect([modelRan, requests]).toEqual([false, 0]);
+  });
+
+  it("reads a per-call null as none: the none-given message when nothing else names a conversation, a generated turn id, no patient", async () => {
+    const missing = await generateWith({ conversationId: null, turnId: "turn-1" });
+    expect(missing.error).toBeInstanceOf(GovernConfigError);
+    expect((missing.error as Error).message).toMatch(/^withGovern: a conversationId is required/);
+    expect([missing.modelRan, missing.requests]).toEqual([false, 0]);
+    const none = await generateWith({ conversationId: "conv-1", turnId: null, patientRef: null });
+    expect(none.error).toBeUndefined();
+    expect(none.sent[0]).toMatchObject({ conversation_id: "conv-1", turn_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(none.sent[0]).not.toHaveProperty("patient_ref");
+  });
+
+  it("types a per-call conversationId, turnId and patientRef as a string or null", () => {
+    expectTypeOf<GovernCallOptions["conversationId"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<GovernCallOptions["turnId"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<GovernCallOptions["patientRef"]>().toEqualTypeOf<string | null | undefined>();
   });
 });
 

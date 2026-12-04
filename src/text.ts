@@ -38,6 +38,30 @@ export function trimAsApi(value: string): string {
   return value.slice(start, end);
 }
 
+/** Whether `value` carries a control character (Unicode category Cc), which the API refuses in an identifier or a short text. */
+export function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (isControl(value.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether every character of `value` is visible ASCII, U+0020 to U+007E. The
+ * API reads a header with any other character as absent, except a tab, which
+ * it reads. On a transcript batch it reads the `Idempotency-Key` as an
+ * identifier: no control character, a tab included, and at most 256
+ * characters. On evaluate it compares the header with the turn id, which
+ * cannot carry a tab.
+ */
+export function isVisibleAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit < 0x20 || unit > 0x7e) return false;
+  }
+  return true;
+}
+
 /**
  * Why the API would refuse `value` as a `delivery_ref` or a `reason`, or
  * undefined when it would take it: it must be a string that, trimmed as the
@@ -49,8 +73,6 @@ export function shortTextFault(value: unknown): string | undefined {
   const trimmed = trimAsApi(value);
   if (trimmed === "") return "is blank";
   if (codePoints(trimmed) > MAX_SHORT_TEXT_CHARS) return `is longer than ${MAX_SHORT_TEXT_CHARS} characters`;
-  for (let i = 0; i < trimmed.length; i++) {
-    if (isControl(trimmed.charCodeAt(i))) return "carries a control character";
-  }
+  if (hasControlCharacter(trimmed)) return "carries a control character";
   return undefined;
 }

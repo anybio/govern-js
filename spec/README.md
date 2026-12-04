@@ -1,6 +1,6 @@
 # spec/
 
-`openapi.json` is the Govern surface of the AnyBio API: every path under `/api/v1/govern/` and the schemas they reference. Generated from the AnyBio Govern API specification, 2026-11-29.
+`openapi.json` is the Govern surface of the AnyBio API: every path under `/api/v1/govern/` and the schemas they reference. Generated from the AnyBio Govern API specification, 2026-12-02.
 
 - `pnpm generate:types` writes `src/generated/openapi.ts` from it.
 - `test/spec.test.ts` fails when the committed types differ from what the document generates, checks that every route `Govern` calls exists in the document, and holds the reason codes in `src/types.ts` to the API's set.
@@ -10,7 +10,7 @@
 
 Three caller-visible rules are enforced by the API and are not expressible in OpenAPI. They are in the README, and the SDK checks the first two before it sends:
 
-- `turn_id` and `Idempotency-Key` may not start with `govern:`, which is reserved for the rows the API writes.
+- `turn_id` may not start with `govern:`, which is reserved for the rows the API writes.
 - `conversation_id` is at most 187 characters and `turn_id` at most 206.
 - A presented `disclosure.ref` that is not the conversation's own reference is ignored, never refused.
 

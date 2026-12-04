@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
-import { GOVERN_PATHS } from "../src/client";
+import { END_REASONS, GOVERN_PATHS } from "../src/client";
 import { REASONS } from "../src/types";
+import type { ConversationEndReason, Schemas, WireConversationEnd, WireConversationEndRequest } from "../src/types";
 import { SDK_VERSION } from "../src/version";
 import { TARGETS, generateTypes } from "../scripts/lib/generate-types.mjs";
 
@@ -46,10 +47,21 @@ describe("routes the client calls exist in the spec", () => {
     GOVERN_PATHS.handoffContact("{handoff_id}"),
     GOVERN_PATHS.handoffResolve("{handoff_id}"),
     GOVERN_PATHS.handoffResume("{handoff_id}"),
+    GOVERN_PATHS.conversationEnd("{conversation_id}"),
   ].map(decodeURIComponent);
+
+  // Routes the client calls that the document does not describe yet, with
+  // hand-written wire types in src/types.ts. When a regeneration brings one
+  // in, the test below fails: move it to `called`, and read its generated
+  // schema against the hand-written type.
+  const notYetInDocument: string[] = [];
 
   it("every route the client calls is in spec/openapi.json", () => {
     for (const path of called) expect(Object.keys(doc.paths), path).toContain(path);
+  });
+
+  it("the routes not yet in the document are still missing from it (move one to the list above once it is there)", () => {
+    for (const path of notYetInDocument) expect(Object.keys(doc.paths), path).not.toContain(path);
   });
 
   it("every path in the document is under /api/v1/govern/", () => {
@@ -198,6 +210,58 @@ describe("the outbound urgency screen and the pause on the decision", () => {
     const flag = doc.components.schemas.OutboundFlag!;
     expect(Object.keys(flag.properties ?? {}).sort()).toEqual(["range", "rule_id"]);
     expect([...(flag.required ?? [])].sort()).toEqual(["range", "rule_id"]);
+  });
+});
+
+describe("the end of a conversation", () => {
+  const doc = JSON.parse(readFileSync(resolve(root, "spec/openapi.json"), "utf8")) as {
+    components: { schemas: Record<string, { enum?: string[]; properties?: Record<string, unknown>; required?: string[] }> };
+  };
+
+  // `ConversationEndReason` is the generated enum, and `END_REASONS` must list
+  // every member of it to compile. This holds the runtime set to the
+  // document's enum, and the union to the four reasons the SDK documents: a
+  // reason added or dropped upstream fails here until both are updated.
+  it("END_REASONS and ConversationEndReason are the document's ConversationEndReason enum", () => {
+    const reasons = ["completed", "abandoned", "handed_off", "error"];
+    expect([...(doc.components.schemas.ConversationEndReason!.enum ?? [])].sort()).toEqual([...reasons].sort());
+    expect([...END_REASONS].sort()).toEqual([...reasons].sort());
+    expectTypeOf<ConversationEndReason>().toEqualTypeOf<Schemas["ConversationEndReason"]>();
+    expectTypeOf<ConversationEndReason>().toEqualTypeOf<"completed" | "abandoned" | "handed_off" | "error">();
+  });
+
+  // `endConversation` sends `reason`, `at` and `detail`, and reads `reason`
+  // and `ended_at` off the answer: the document must keep declaring them.
+  it("the request declares reason, at and detail, and the end view requires reason and ended_at", () => {
+    const request = doc.components.schemas.EndConversationRequest!;
+    expect(Object.keys(request.properties ?? {}).sort()).toEqual(["at", "detail", "reason"]);
+    expect(request.required ?? []).toEqual(["reason"]);
+    const view = doc.components.schemas.ConversationEndView!;
+    for (const field of ["reason", "ended_at"]) expect(view.required ?? [], field).toContain(field);
+  });
+
+  it("the request type is the generated request, `at` and `detail` sent only when given", () => {
+    expectTypeOf<keyof WireConversationEndRequest>().toEqualTypeOf<keyof Schemas["EndConversationRequest"]>();
+    expectTypeOf<WireConversationEndRequest["reason"]>().toEqualTypeOf<Schemas["EndConversationRequest"]["reason"]>();
+    expectTypeOf<WireConversationEndRequest["at"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEndRequest["detail"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  // The answer is kept as sent: every field of the end view may be absent,
+  // `reason` is any string (the mapper reads only the four), and a field the
+  // document does not name is not a type error.
+  it("the answer type is the end view as sent: optional fields, reason any string, extra fields kept", () => {
+    expectTypeOf<WireConversationEnd["reason"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEnd["ended_at"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEnd["recorded_at"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEnd["application_id"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEnd["conversation_id"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<WireConversationEnd["detail"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<WireConversationEnd["a_later_field"]>().toEqualTypeOf<unknown>();
+    const asSent: WireConversationEnd = { reason: "finished", ended_at: "2026-11-30T10:00:00Z", a_later_field: 1 };
+    const empty: WireConversationEnd = {};
+    const view: WireConversationEnd = {} as Schemas["ConversationEndView"];
+    expect([asSent.reason, empty.reason, view]).toEqual(["finished", undefined, {}]);
   });
 });
 

@@ -222,6 +222,30 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/govern/conversations/{conversation_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that a conversation ended, and why: `completed`, `abandoned` (the
+         *     patient left before the AI finished), `handed_off` or `error` (the client
+         *     lost the session). The conversations list and report read it beside the
+         *     endings the turns derive, and a conversation with an end recorded is never
+         *     `open`. The first write stands: the same reason again answers `200` with
+         *     the stored end, another reason `409`.
+         */
+        post: operations["end_conversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/govern/decisions/{decision_id}": {
         parameters: {
             query?: never;
@@ -562,6 +586,11 @@ export type components = {
             };
             /** @description Which channels require a `granted` consent on record, resolved: the per-channel default with this application's overrides applied. Derived and read-only: `channel_policies` names only the deviations, so this answers "which channels require it" without the caller knowing the defaults. */
             consent_required_channels: string[];
+            /**
+             * @description Whether an end the application records for a conversation is sent to
+             *     its webhook as `conversation.ended`. Off by default.
+             */
+            conversation_end_webhook: boolean;
             /** Format: date-time */
             created_at: string;
             default_mode: components["schemas"]["GovernMode"];
@@ -813,7 +842,27 @@ export type components = {
          *     the variants are listed; the first that holds names the ending.
          * @enum {string}
          */
-        ConversationEnding: "handed_off" | "waiting" | "reviewed" | "stopped" | "open" | "corrected" | "completed";
+        ConversationEnding: "handed_off" | "waiting" | "reviewed" | "stopped" | "abandoned" | "error" | "open" | "corrected" | "completed";
+        /**
+         * @description Why the conversation ended, as the application says it.
+         * @enum {string}
+         */
+        ConversationEndReason: "completed" | "abandoned" | "handed_off" | "error";
+        /** @description A recorded end. The first write's `ended_at` and `detail` stand. */
+        ConversationEndView: {
+            /** Format: uuid */
+            application_id: string;
+            conversation_id: string;
+            detail?: string | null;
+            /** Format: date-time */
+            ended_at: string;
+            reason: components["schemas"]["ConversationEndReason"];
+            /**
+             * Format: date-time
+             * @description When the end was recorded.
+             */
+            recorded_at: string;
+        };
         /**
          * @description The persons' hand-offs of the window's conversations. A hand-off is
          *     counted when a conversation hands its patient to a person on it, once per
@@ -888,6 +937,14 @@ export type components = {
             channel: string;
             /** @description As the application named it on `evaluate`. */
             conversation_id: string;
+            end_reason?: components["schemas"]["ConversationEndReason"] | null;
+            /**
+             * Format: date-time
+             * @description When the conversation ended, as the application recorded it with
+             *     `POST /api/v1/govern/conversations/{conversation_id}/end`; null when
+             *     it recorded no end.
+             */
+            ended_at?: string | null;
             ending?: components["schemas"]["ConversationEnding"] | null;
             /**
              * Format: uuid
@@ -1014,7 +1071,7 @@ export type components = {
         ConversationPointerKind: "handoff" | "held_message" | "none";
         /**
          * @description Fractions in `[0, 1]` of the ended conversations (every ending but
-         *     `open`); each is null when none ended.
+         *     `open`, `abandoned` and `error` included); each is null when none ended.
          */
         ConversationRates: {
             /**
@@ -1223,6 +1280,11 @@ export type components = {
             channel_policies?: {
                 [key: string]: components["schemas"]["ChannelPolicy"];
             } | null;
+            /**
+             * @description Whether an end the application records for a conversation is sent to
+             *     its webhook as `conversation.ended`. Default: off.
+             */
+            conversation_end_webhook?: boolean | null;
             default_mode?: components["schemas"]["GovernMode"] | null;
             frequency_cap?: components["schemas"]["FrequencyCap"] | null;
             handoff_routing?: components["schemas"]["RoutingPolicy"] | null;
@@ -1497,12 +1559,37 @@ export type components = {
             /** Format: double */
             p90_s?: number | null;
         };
+        /** @description The end of a conversation, as the application states it. */
+        EndConversationRequest: {
+            /**
+             * Format: date-time
+             * @description When the conversation ended, RFC 3339; no later than five minutes
+             *     from now. Default: when the end is recorded.
+             */
+            at?: string | null;
+            /**
+             * @description A short machine string, such as the session's close code: at most 200
+             *     characters, no control characters, never patient text.
+             */
+            detail?: string | null;
+            reason: components["schemas"]["ConversationEndReason"];
+        };
         /** @description Conversations per ending. */
         EndingCounts: {
+            /**
+             * Format: int64
+             * @description Ended as the application recorded: the patient left.
+             */
+            abandoned: number;
             /** Format: int64 */
             completed: number;
             /** Format: int64 */
             corrected: number;
+            /**
+             * Format: int64
+             * @description Ended as the application recorded: the client lost the session.
+             */
+            error: number;
             /** Format: int64 */
             handed_off: number;
             /** Format: int64 */
@@ -1948,6 +2035,11 @@ export type components = {
             channel_policies?: {
                 [key: string]: components["schemas"]["ChannelPolicy"];
             } | null;
+            /**
+             * @description Turns the `conversation.ended` webhook event on or off; omit to leave
+             *     it unchanged.
+             */
+            conversation_end_webhook?: boolean | null;
             default_mode?: components["schemas"]["GovernMode"] | null;
             frequency_cap?: components["schemas"]["FrequencyCap"] | null;
             handoff_routing?: components["schemas"]["RoutingPolicy"] | null;
@@ -2910,8 +3002,8 @@ export interface operations {
                 /** @description The `next_cursor` of the previous page. */
                 cursor?: string;
                 /**
-                 * @description `handed_off` | `waiting` | `reviewed` | `stopped` | `open` |
-                 *     `corrected` | `completed`.
+                 * @description `handed_off` | `waiting` | `reviewed` | `stopped` | `abandoned` |
+                 *     `error` | `open` | `corrected` | `completed`.
                  */
                 ending?: string;
                 /** @description Inclusive, RFC 3339, on `started_at`. Default: `to` minus fourteen days. */
@@ -2963,6 +3055,77 @@ export interface operations {
             };
             /** @description The request's project is not a live project of this organization in this environment */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    end_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The conversation, as the application named it on `evaluate` */
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description The end was already recorded with this reason; the first write's `ended_at` and `detail` stand */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationEndView"];
+                };
+            };
+            /** @description The end is recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationEndView"];
+                };
+            };
+            /** @description A `conversation_id` that is blank, too long or carries control characters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an application key */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `code: conversation_not_found`: no decision of this application names the conversation */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `code: conversation_end_conflict`: the conversation's end is already recorded with another reason */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `reason` that is not one of the four, an `at` that is not RFC 3339 or is later than five minutes from now (`code: conversation_end_at_in_future`), or a `detail` that is blank, longer than 200 characters or carries control characters */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

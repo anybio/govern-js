@@ -45,7 +45,16 @@ import {
   postReport,
   type DeliveredText,
 } from "./adapters";
-import { Govern, requireRetryOf, requireTurnRef, supersedesOf, type GovernOptions } from "./client";
+import {
+  Govern,
+  requireConversationId,
+  requirePatientRef,
+  requireRetryOf,
+  requireTurnId,
+  requireTurnRef,
+  supersedesOf,
+  type GovernOptions,
+} from "./client";
 import { randomId } from "./crypto";
 import { GovernAbortError, GovernConfigError } from "./errors";
 import { requireAbortSignal } from "./signal";
@@ -60,15 +69,18 @@ export const RESPONSE_METADATA_KEY = "anybio_govern";
 
 /** What a caller may pass as `config.configurable.anybioGovern` on one call. */
 export interface GovernConfigurable {
-  conversationId?: string;
-  turnId?: string;
+  /** This call's conversation id, read where the option gives none. `null` is none. */
+  conversationId?: string | null;
+  /** This call's message id, read where the option gives none. `null` is none. */
+  turnId?: string | null;
   /** The decision this call's turn retries. See `EvaluateInput.retryOf`. `null` is no retry. */
   retryOf?: string | null;
   /** Your stable reference for the patient turn. See `EvaluateInput.turnRef`. `null` is none. */
   turnRef?: string | null;
   /** The decisions this call's turn replaces. See `EvaluateInput.supersedes`. `null` is none. */
   supersedes?: readonly string[] | null;
-  patientRef?: string;
+  /** This call's patient reference, read where the option gives none. `null` is none. */
+  patientRef?: string | null;
   metadata?: Record<string, unknown>;
   /**
    * Bounds `governed`'s gate call for this call.
@@ -110,12 +122,23 @@ export interface GovernLangChainOptions {
   channel: Channel;
   audience: Audience;
   /**
-   * Your thread id. A string, a function of the call config, or per call via
-   * `config.configurable.anybioGovern.conversationId`; `configurable.thread_id`
-   * is read as a last resort. Required by one of those routes.
+   * Your thread id. A string, a function of the call config, or, on
+   * `governed`, per call via `config.configurable.anybioGovern.conversationId`,
+   * with a string `configurable.thread_id` read as a last resort (one that is
+   * not a string is ignored). `GovernCallbackHandler` sees no call config, so
+   * it reads this option only and calls a function here with `undefined`.
+   * Required by one of those routes.
    */
   conversationId?: Resolvable<string>;
-  /** Your message id. Default: `configurable.anybioGovern.turnId`, else the LangChain run id, else a random id. */
+  /**
+   * Your message id. A string or a function of the call config. Default on
+   * `governed`: `configurable.anybioGovern.turnId`, else the LangChain run
+   * id, else a random id. `GovernCallbackHandler` sees no call config, so it
+   * reads this option only and calls a function here with `undefined`;
+   * without it the turn id is the run id the handler receives, with `:` and
+   * the text's index among those it records from that run (from 0)
+   * appended when it records more than one.
+   */
   turnId?: Resolvable<string>;
   patientRef?: Resolvable<string>;
   metadata?: Resolvable<Record<string, unknown>>;
@@ -125,7 +148,10 @@ export interface GovernLangChainOptions {
   modelVersion?: Resolvable<string>;
   /**
    * The patient's inbound message, for the red-flag screen. Requires
-   * `patientRef` (the option, or `configurable.anybioGovern.patientRef`).
+   * `patientRef`: on `governed`, the option or
+   * `configurable.anybioGovern.patientRef`. `GovernCallbackHandler` sees no
+   * call config, so it reads the `patientRef` option only and calls this
+   * function with `undefined`.
    */
   inbound?: (config: RunnableConfig | undefined) => InboundMessage | undefined;
   holdMessage?: string;
@@ -303,7 +329,7 @@ export function governed<RunInput, RunOutput>(
     // model runs. Only the model version the provider reports is read from
     // the output, afterwards. A signal function is called when the gate call
     // starts.
-    const ctx = resolveContext(options, config, undefined, { model: modelOfRunnable(runnable), modelVersion: undefined });
+    const ctx = resolveContext(options, config, undefined, { model: modelOfRunnable(runnable), modelVersion: undefined }, true);
     const output = await runnable.invoke(input, config);
     const draft = draftOf(output);
     if (draft === null) {
@@ -431,7 +457,7 @@ export class GovernCallbackHandler extends BaseCallbackHandler {
       const ctx = resolveContext(this.options, undefined, texts.length === 1 ? runId : `${runId}:${index}`, {
         model,
         modelVersion,
-      });
+      }, false);
       try {
         const decision = await this.govern.evaluate({
           ...evaluateFields(this.options, ctx),
@@ -519,36 +545,82 @@ function requireOptions(options: GovernLangChainOptions): void {
   }
 }
 
+/**
+ * The call's context. `beforeModel` is true where the model has not run yet
+ * (`governed`), and the conversation id, a given turn id and the patient
+ * reference are then checked here too, named by where each came from; the
+ * callback handler runs after the model, and a value the API would refuse
+ * reaches its `onError` from `evaluate`.
+ */
 function resolveContext(
   options: GovernLangChainOptions,
   config: RunnableConfig | undefined,
   fallbackTurnId: string | undefined,
   observed: ObservedModel,
+  beforeModel: boolean,
 ): ResolvedContext {
   const configurable = (config?.configurable ?? {}) as Record<string, unknown>;
   const perCall = (configurable[CONFIGURABLE_KEY] ?? {}) as GovernConfigurable;
   const threadId = typeof configurable.thread_id === "string" ? configurable.thread_id : undefined;
-  const conversationId = resolve(options.conversationId, config) ?? perCall.conversationId ?? threadId;
-  if (!conversationId) {
-    throw new GovernConfigError(
-      "@anybio/govern/langchain: a conversationId is required. Pass `conversationId` in the options or `configurable.anybioGovern.conversationId` (or `configurable.thread_id`) on the call.",
+  const optionConversationId = resolve(options.conversationId, config);
+  const conversationId = optionConversationId ?? perCall.conversationId ?? threadId;
+  // The handler receives no call config, so its message names its options only.
+  const missing = () =>
+    new GovernConfigError(
+      beforeModel
+        ? "@anybio/govern/langchain: a conversationId is required. Pass `conversationId` in the options or `configurable.anybioGovern.conversationId` (or `configurable.thread_id`) on the call."
+        : "@anybio/govern/langchain: a conversationId is required. Pass `conversationId` in the handler's options.",
+    );
+  if (beforeModel) {
+    // None given. Any other value, a string or not, is checked here and
+    // named by its source.
+    if (conversationId === undefined) throw missing();
+    requireConversationId(
+      conversationId,
+      optionConversationId != null
+        ? "@anybio/govern/langchain: `conversationId`"
+        : perCall.conversationId != null
+          ? "@anybio/govern/langchain: `configurable.anybioGovern.conversationId`"
+          : "@anybio/govern/langchain: `configurable.thread_id`",
+    );
+  } else if (!conversationId) {
+    // The callback handler, after the model: a falsy value is none.
+    throw missing();
+  }
+  // The option's value, else the call's, checked before the model runs and
+  // named by where it came from; the run id, the handler's fallback and a
+  // random id are not. `null` is none.
+  const optionTurnId = resolve(options.turnId, config);
+  const givenTurnId = optionTurnId ?? perCall.turnId ?? undefined;
+  if (beforeModel && givenTurnId !== undefined) {
+    requireTurnId(
+      givenTurnId,
+      optionTurnId != null ? "@anybio/govern/langchain: `turnId`" : "@anybio/govern/langchain: `configurable.anybioGovern.turnId`",
     );
   }
-  const turnId =
-    resolve(options.turnId, config) ?? perCall.turnId ?? (typeof config?.runId === "string" ? config.runId : undefined) ?? fallbackTurnId ?? randomId();
+  const turnId = givenTurnId ?? (typeof config?.runId === "string" ? config.runId : undefined) ?? fallbackTurnId ?? randomId();
   // `null` is none, as `undefined` is.
   const retryOf = perCall.retryOf ?? undefined;
   if (retryOf !== undefined) requireRetryOf(retryOf, "@anybio/govern/langchain: `configurable.anybioGovern.retryOf`");
   const turnRef = perCall.turnRef ?? undefined;
   if (turnRef !== undefined) requireTurnRef(turnRef, "@anybio/govern/langchain: `configurable.anybioGovern.turnRef`");
   const supersedes = supersedesOf(perCall.supersedes, "@anybio/govern/langchain: `configurable.anybioGovern.supersedes`");
+  // The option's value, else the call's, named by where it came from.
+  const optionPatientRef = resolve(options.patientRef, config);
+  const patientRef = optionPatientRef ?? perCall.patientRef ?? undefined;
+  if (beforeModel && patientRef !== undefined) {
+    requirePatientRef(
+      patientRef,
+      optionPatientRef != null ? "@anybio/govern/langchain: `patientRef`" : "@anybio/govern/langchain: `configurable.anybioGovern.patientRef`",
+    );
+  }
   return {
     conversationId,
     turnId,
     retryOf,
     turnRef,
     supersedes,
-    patientRef: resolve(options.patientRef, config) ?? perCall.patientRef,
+    patientRef,
     metadata: resolve(options.metadata, config) ?? perCall.metadata,
     inbound: options.inbound?.(config),
     model: nonBlank(resolve(options.model, config)) ?? observed.model,

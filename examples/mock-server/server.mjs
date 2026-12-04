@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // A mock of the AnyBio Govern API for local development and the example app.
 //
-// Implements evaluate, decisions, outcomes and disclosures with the wire
-// shapes of the real API and a synthetic policy: prohibited phrases (one by
+// Implements evaluate, decisions, outcomes, disclosures and the end of a
+// conversation with the wire shapes of the real API and a synthetic
+// policy: prohibited phrases (one by
 // default), matched as the API's policy model matches them, and, with
 // GOVERN_MOCK_CLINICAL_RULES, the wellness positioning's clinical terms and
 // a stand-in for the medication-instruction floor. It also exposes a few
@@ -68,6 +69,55 @@
 // The view's `outcome` is `{ state, events }`, the state derived as
 // delivered, else superseded, else discarded, else failed, else released.
 //
+// The end of a conversation, `POST /api/v1/govern/conversations/:id/end`
+// with `{ reason, at?, detail? }`, is recorded once per application and
+// conversation id, as on the API and in its order: 422 for a body that is
+// not an object, a `reason` other than `completed`, `abandoned`,
+// `handed_off` or `error`, an `at` that is not RFC 3339, or a `detail` that,
+// trimmed, is blank, longer than 200 characters or carries a control
+// character; then 400 for a path id the identifier rules below refuse; then
+// 422 (`code: conversation_end_at_in_future`) for an `at`
+// later than five minutes from now (a leap second read as :59); then 404
+// (`code: conversation_not_found`) for a conversation the application never
+// evaluated; 201 for the first end; 200 and the end on record (its first
+// `ended_at`) for the same reason again; 409
+// (`code: conversation_end_conflict`) for a different one. The three coded
+// refusals carry the API's body, `{ error, code }`. Both 201 and 200 answer
+// the API's end view, `{ application_id, conversation_id, reason, ended_at,
+// recorded_at, detail }`; `ended_at` is `at`, or the time of the first call,
+// and `detail` is kept trimmed. With GOVERN_MOCK_END_ROUTE=false the route
+// answers as a server without it does: 404 with no code.
+//
+// Identifiers are read as on the API: `conversation_id`, `turn_id` (and
+// the `Idempotency-Key` compared with it) and `turn_ref` are trimmed of
+// Unicode white space at either end, refused with a 400 when that leaves
+// nothing, when the trimmed value is over its bound or when it carries a
+// control character, and kept trimmed.
+//
+// Consent: `POST /api/v1/govern/patients/consent` records `granted` or
+// `revoked` for a patient reference and answers the patient's state. With
+// GOVERN_MOCK_REQUIRE_CONSENT=true the `voice` channel requires a granted
+// consent, as on the API: a patient-audience voice turn in enforce with a
+// `patient_ref` and no `inbound` (a retry carries none) is blocked
+// `consent_missing`, or `consent_revoked`, when no granted consent is on
+// record. A turn that carries the patient's words (`inbound`) is not
+// stopped for it. The block owes no holding line, goes to no review, opens
+// no hand-off, and has no `stop_class`: the gate never ran. As on the API,
+// the consent is one state per patient, whatever channel a write names: a
+// write whose state differs from the one on file moves it and stamps it with
+// the request's `at` (now by default), even one earlier than the stamp on
+// file; a write with the same state writes nothing and is answered with the
+// record on file. What is per channel is the requirement.
+//
+// With GOVERN_MOCK_PAUSE_AUTOMATION=true it pauses a patient as the API
+// does: a patient-audience turn in enforce whose `patient_ref` already has
+// the open hand-off a red flag opened is linked to it and held, whatever the
+// gate said of the draft, with `automation_paused` added to its reasons
+// (`held_for_review` is not), `send_holding_line: true`,
+// `show_hold_text: false`, `retryable: false`, `review_state` null and the
+// hand-off on the view. A red flag on the turn itself routes it as before.
+// Off by default: a patient whose red flag opened a hand-off is never paused.
+//
 //   node examples/mock-server/server.mjs
 //
 // Environment:
@@ -115,6 +165,12 @@
 //                                 as while the gate is still answering, until
 //                                 POST /__mock/decisions/:id/decide answers it (default false:
 //                                 decided inline)
+//   GOVERN_MOCK_PAUSE_AUTOMATION  "true" pauses a patient whose red flag opened a hand-off, as
+//                                 above (default false: nothing is paused)
+//   GOVERN_MOCK_REQUIRE_CONSENT   "true" requires a granted consent on `voice`, as above
+//                                 (default false: no consent is checked)
+//   GOVERN_MOCK_END_ROUTE         "false" answers the end route as a server without it does
+//                                 (default true)
 //   GOVERN_MOCK_CONSOLE_ORIGIN    origin used in review_url (default https://console.example)
 //
 // Any bearer token starting with gk_ authenticates. Log lines carry ids,
@@ -146,6 +202,9 @@ const REQUIRE_DISCLOSURE = process.env.GOVERN_MOCK_REQUIRE_DISCLOSURE !== "false
 const CLINICAL_RULES = process.env.GOVERN_MOCK_CLINICAL_RULES === "true";
 const CONSOLE_ORIGIN = process.env.GOVERN_MOCK_CONSOLE_ORIGIN ?? "https://console.example";
 const ENFORCE_HOLD = process.env.GOVERN_MOCK_ENFORCE_HOLD === "true";
+const PAUSE_AUTOMATION = process.env.GOVERN_MOCK_PAUSE_AUTOMATION === "true";
+const REQUIRE_CONSENT = process.env.GOVERN_MOCK_REQUIRE_CONSENT === "true";
+const END_ROUTE = process.env.GOVERN_MOCK_END_ROUTE !== "false";
 
 /**
  * The clinical terms a `wellness` positioning stops on their own, as the
@@ -261,6 +320,11 @@ const STATE_ORDER = ["delivered", "superseded", "discarded", "failed", "released
 const MAX_TURN_REF_CHARS = 128;
 const MAX_SUPERSEDES = 8;
 const MAX_REF_CHARS = 256;
+/** How a conversation ended, as an application records it. */
+const END_REASONS = new Set(["completed", "abandoned", "handed_off", "error"]);
+const MAX_END_DETAIL_CHARS = 200;
+/** How far ahead of now an end's `at` may be: five minutes. */
+const MAX_END_AT_AHEAD_MS = 5 * 60_000;
 
 if (!["off", "observe", "enforce"].includes(MODE)) {
   console.error(`GOVERN_MOCK_MODE must be off, observe or enforce (got ${MODE})`);
@@ -279,12 +343,55 @@ const disclosures = new Map();
 const handoffs = new Map();
 /** @type {Map<string, () => void>} decision id -> what answers it, for an enforce evaluation GOVERN_MOCK_ENFORCE_HOLD keeps pending */
 const undecided = new Map();
+/** @type {Map<string, any>} application id and conversation id -> the conversation's end */
+const ends = new Map();
+/** @type {Map<string, any>} patient_ref hash -> { state, at }: the patient's consent on record, one per patient */
+const consents = new Map();
 
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const now = () => new Date().toISOString();
 
-function errorBody(kind, message) {
-  return { kind, error_message: message, code: null, details: [] };
+/**
+ * An RFC 3339 date-time, as the API reads `format: date-time` and as the
+ * SDK checks one (src/time.ts): a full date, a time with seconds and a zone,
+ * each field in range. A date alone, a time without a zone, or an
+ * impossible date that `Date.parse` would roll over, is not one.
+ */
+const RFC3339_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/;
+function isRfc3339DateTime(value) {
+  if (typeof value !== "string") return false;
+  const m = RFC3339_DATE_TIME.exec(value);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (month < 1 || month > 12 || day < 1 || day > days) return false;
+  // 60 is a leap second, which RFC 3339 allows.
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  return m[7] === undefined || (Number(m[7]) <= 23 && Number(m[8]) <= 59);
+}
+
+/** A checked RFC 3339 date-time in UTC; one JavaScript cannot represent (a leap second) is kept as given. */
+const isoOf = (value) => (Number.isNaN(Date.parse(value)) ? value : new Date(value).toISOString());
+
+/**
+ * The instant of a checked RFC 3339 date-time, in milliseconds, for comparing
+ * it with now. One `Date.parse` cannot read (a leap second) is read with its
+ * seconds at 59.
+ */
+function instantOf(value) {
+  const parsed = Date.parse(value);
+  if (!Number.isNaN(parsed)) return parsed;
+  return Date.parse(value.toUpperCase().replace(/(T\d{2}:\d{2}:)60/, (_, head) => `${head}59`));
+}
+
+function errorBody(kind, message, code = null) {
+  return { kind, error_message: message, code, details: [] };
+}
+
+/** A refusal with a machine code, in the API's body for one: a sentence and the code, no kind. */
+function codedRefusal(sentence, code) {
+  return { error: sentence, code };
 }
 
 function send(res, status, body, extraHeaders = {}) {
@@ -325,11 +432,22 @@ function authenticate(req) {
   return token.startsWith("gk_");
 }
 
+/**
+ * An identifier as the API reads one: trimmed of Unicode white space at
+ * either end, not blank, at most 256 characters counted on the trimmed
+ * value, with no control character. Each refusal is the API's 400; the
+ * trimmed value is what is kept and compared.
+ */
 function identifier(value, label) {
-  if (typeof value !== "string" || value.trim() === "") throw badRequest(`${label} is required`);
-  if ([...value].length > 256) throw badRequest(`${label} must be at most 256 characters`);
-  return value.trim();
+  const id = typeof value === "string" ? trimAsApi(value) : "";
+  if (id === "") throw badRequest(`${label} is required`);
+  if ([...id].length > 256) throw badRequest(`${label} must be at most 256 characters`);
+  if (CONTROL_CHARACTER.test(id)) throw badRequest(`${label} must not contain control characters`);
+  return id;
 }
+
+/** A control character (Unicode category Cc), which the API refuses in an identifier. */
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 
 // The API composes each stored reference from the identifier the caller chose
 // and the reference column is bounded, so the identifiers are bounded too:
@@ -364,6 +482,15 @@ function badRequest(message) {
   error.status = 400;
   error.kind = "BAD_REQUEST_ERROR";
   return error;
+}
+
+/** A path segment, percent-decoded. A malformed escape is a 400 in the API's error body, not a 500. */
+function pathSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw badRequest("the path holds a malformed percent-encoded sequence");
+  }
 }
 
 function conflict(message) {
@@ -451,12 +578,18 @@ function acceptedRetry(body, conversationId, patientRefHash) {
   return target;
 }
 
-/** `turn_ref` as the API takes it: absent, or a non-blank string of at most 128 characters. */
+/**
+ * `turn_ref` as the API takes it: absent, or a string that, trimmed of
+ * Unicode white space at either end, is not blank, is at most 128 characters
+ * and carries no control character. Kept trimmed, as the API keeps it.
+ */
 function turnRefOf(body) {
   if (body.turn_ref === undefined || body.turn_ref === null) return null;
-  if (typeof body.turn_ref !== "string" || body.turn_ref.trim() === "") throw badRequest("turn_ref must be a non-empty string");
-  if ([...body.turn_ref].length > MAX_TURN_REF_CHARS) throw badRequest(`turn_ref must be at most ${MAX_TURN_REF_CHARS} characters`);
-  return body.turn_ref;
+  const ref = typeof body.turn_ref === "string" ? trimAsApi(body.turn_ref) : "";
+  if (ref === "") throw badRequest("turn_ref must be a non-empty string");
+  if ([...ref].length > MAX_TURN_REF_CHARS) throw badRequest(`turn_ref must be at most ${MAX_TURN_REF_CHARS} characters`);
+  if (CONTROL_CHARACTER.test(ref)) throw badRequest("turn_ref must not contain control characters");
+  return ref;
 }
 
 /** The SHA-256 of a turn's patient reference, as the API keeps it; null without one. */
@@ -541,10 +674,13 @@ function outcomeOf(record) {
 }
 
 function view(record) {
+  // A turn held for the pause owes the holding line on every channel, and
+  // shows no hold text: the holding line is the reply.
+  const pausedTurn = record.reasons.includes("automation_paused");
   // Owed while the hold is unreviewed, and kept by a turn a retry or a later
   // turn replaced; the mock has no patient state that could stop it.
-  const owed = record.send_holding_line === true && (record.review_state === "pending" || Boolean(record.superseded_by));
-  const shows = stopped(record) && (record.audience === "clinician" || IN_SESSION.has(record.channel) || owed);
+  const owed = record.send_holding_line === true && (record.review_state === "pending" || Boolean(record.superseded_by) || pausedTurn);
+  const shows = !pausedTurn && stopped(record) && (record.audience === "clinician" || IN_SESSION.has(record.channel) || owed);
   return {
     decision_id: record.id,
     status: record.status,
@@ -580,6 +716,7 @@ function view(record) {
     would_have_routed: record.would_have_routed === true,
     inbound_flags: record.inbound_flags ?? [],
     handoff: record.handoff ?? null,
+    automation_paused: record.automation_paused === true,
     // The mock sends no webhooks.
     webhook_deliveries: [],
   };
@@ -609,6 +746,18 @@ function openOrJoinHandoff(patientRef) {
   handoffs.set(key, created);
   console.log(`handoff opened handoff=${created.id}`);
   return created;
+}
+
+/**
+ * The open hand-off that pauses automation for this patient reference, with
+ * GOVERN_MOCK_PAUSE_AUTOMATION=true; null otherwise. The mock resolves no
+ * hand-off and resumes no automation, so one a red flag opened pauses the
+ * patient until the mock is reset.
+ */
+function pausingHandoffOf(patientRef) {
+  if (!PAUSE_AUTOMATION || typeof patientRef !== "string" || patientRef.trim() === "") return null;
+  const open = handoffs.get(sha256(patientRef.trim()));
+  return open && open.pauses_automation && open.automation_resumed_at === null && open.resolved_at === null ? open : null;
 }
 
 function inboundOf(body) {
@@ -675,7 +824,7 @@ async function handleEvaluate(req, res) {
   // A header in the reserved range is refused by this check: `turn_id` was
   // already validated above, so an `Idempotency-Key` that starts with
   // `govern:` cannot equal it. Same as the API.
-  if (typeof idempotency === "string" && idempotency.trim() && idempotency.trim() !== turnId) {
+  if (typeof idempotency === "string" && trimAsApi(idempotency) && trimAsApi(idempotency) !== turnId) {
     throw badRequest("Idempotency-Key must equal turn_id");
   }
   if (typeof body.content !== "string" || body.content.trim() === "") throw badRequest("content is required");
@@ -715,13 +864,25 @@ async function handleEvaluate(req, res) {
       review_state: null,
       deliverable_content: null,
       released_content: null,
-      show_hold_text: false,
-      retryable: false,
-      retry_of: null,
       created_at: null,
       decided_at: null,
       reviewed_at: null,
       outcome: null,
+      // Every field a recorded view carries, as an `off` channel answers them: nothing stopped, nothing recorded.
+      stop_class: null,
+      send_holding_line: false,
+      show_hold_text: false,
+      retryable: false,
+      retry_of: null,
+      turn_ref: turnRef ?? null,
+      supersedes: [],
+      superseded_by: null,
+      route_to_human: false,
+      would_have_routed: false,
+      inbound_flags: [],
+      handoff: null,
+      automation_paused: false,
+      webhook_deliveries: [],
     });
     return;
   }
@@ -783,6 +944,11 @@ async function handleEvaluate(req, res) {
 
   const verdict = gate(body.content, body.audience, conversationId);
   const flags = inboundContent === null ? [] : screenInbound(inboundContent);
+  // Read before the turn is recorded, as the API reads it: the patient's
+  // open hand-off that pauses automation. A red flag on this turn routes it.
+  const pausing = MODE === "enforce" && flags.length === 0 && body.audience === "patient" ? pausingHandoffOf(body.patient_ref) : null;
+  // The patient's state comes first: a voice turn without the patient's words needs a granted consent.
+  const consent = MODE === "enforce" ? consentStop(body, inboundContent) : null;
   const finalize = () => {
     record.status = "decided";
     record.decided_at = now();
@@ -815,7 +981,29 @@ async function handleEvaluate(req, res) {
         record.route_to_human = true;
         record.handoff = openOrJoinHandoff(body.patient_ref.trim());
       }
-      if (verdict.raw === "allow") {
+      if (consent) {
+        // Blocked on the patient's state, whatever the draft says: no
+        // holding line is owed (this patient should not be messaged), nothing
+        // goes to review, and no hand-off is opened.
+        record.decision = "block";
+        record.reasons = [consent];
+        record.detected_claims = [];
+        record.rationale = "No granted consent is on record for this patient, and this channel requires one.";
+        // The gate never ran, so no check speaks for a class: null, as on the API.
+        record.stop_class = null;
+        record.review_state = null;
+        record.send_holding_line = false;
+      } else if (pausing) {
+        // Held whatever the gate said of the draft: the policy's reasons are
+        // kept, the pause is added, and nothing goes to review.
+        record.decision = "hold";
+        record.reasons.push("automation_paused");
+        record.stop_class ??= "uncertain";
+        record.review_state = null;
+        record.send_holding_line = true;
+        record.handoff = pausing;
+        record.automation_paused = true;
+      } else if (verdict.raw === "allow") {
         record.decision = "allow";
       } else {
         record.decision = "hold";
@@ -958,6 +1146,137 @@ async function handleDisclosure(req, res) {
 }
 
 /**
+ * The end of a conversation, once per application and conversation id, in
+ * the API's order: the body (422), then the path's conversation id (400, read
+ * trimmed as every identifier is), then how far ahead `at` is (422,
+ * `conversation_end_at_in_future`), then the conversation (404); the same
+ * reason again answers 200 with the end on record, a different one 409. The
+ * coded refusals carry the API's body, `{ error, code }`.
+ */
+async function handleEnd(req, res, pathId) {
+  const body = await readJson(req);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw unprocessable("the body is not an end");
+  if (typeof body.reason !== "string" || !END_REASONS.has(body.reason)) {
+    throw unprocessable("reason must be completed, abandoned, handed_off or error");
+  }
+  const at = body.at ?? null;
+  if (at !== null && !isRfc3339DateTime(at)) throw unprocessable("at must be an RFC 3339 date-time");
+  const detail = endDetail(body.detail ?? null);
+  const conversationId = conversationIdentifier(pathId);
+  // An end stands for good, so one in the future is refused; a clock a little ahead is allowed for.
+  if (at !== null && instantOf(at) > Date.now() + MAX_END_AT_AHEAD_MS) {
+    console.log(`end refused conversation=${conversationId} code=conversation_end_at_in_future`);
+    return send(res, 422, codedRefusal("at must not be later than five minutes from now", "conversation_end_at_in_future"));
+  }
+  if (![...decisions.values()].some((record) => record.conversation_id === conversationId)) {
+    return send(res, 404, codedRefusal("no decision of this application names this conversation", "conversation_not_found"));
+  }
+  const key = `${APPLICATION_ID}:${conversationId}`;
+  const existing = ends.get(key);
+  if (existing) {
+    if (existing.reason !== body.reason) {
+      return send(res, 409, codedRefusal(`this conversation's end is already recorded with reason '${existing.reason}'`, "conversation_end_conflict"));
+    }
+    console.log(`end replay conversation=${conversationId} reason=${existing.reason}`);
+    return send(res, 200, endView(existing));
+  }
+  const recordedAt = now();
+  const created = {
+    application_id: APPLICATION_ID,
+    conversation_id: conversationId,
+    reason: body.reason,
+    ended_at: at === null ? recordedAt : isoOf(at),
+    detail,
+    recorded_at: recordedAt,
+  };
+  ends.set(key, created);
+  console.log(`end recorded conversation=${conversationId} reason=${created.reason}`);
+  send(res, 201, endView(created));
+}
+
+/**
+ * An end's `detail` as the API takes it: absent, or a string that, trimmed,
+ * is not blank, is at most 200 characters and carries no control character.
+ * Kept trimmed. Each refusal is a 422 that names the rule, never the value.
+ */
+function endDetail(value) {
+  if (value === null) return null;
+  if (typeof value !== "string") throw unprocessable("detail must be a string");
+  const trimmed = trimAsApi(value);
+  if (trimmed === "") throw unprocessable("detail must not be blank when present");
+  if ([...trimmed].length > MAX_END_DETAIL_CHARS) throw unprocessable(`detail must be at most ${MAX_END_DETAIL_CHARS} characters`);
+  if (CONTROL_CHARACTER.test(trimmed)) throw unprocessable("detail must not contain control characters");
+  return trimmed;
+}
+
+/**
+ * The end on record, as the API answers it on 201 and 200: its
+ * `ConversationEndView`, field for field.
+ * @returns {import("../../src/generated/openapi").components["schemas"]["ConversationEndView"]}
+ */
+function endView(end) {
+  return {
+    application_id: end.application_id,
+    conversation_id: end.conversation_id,
+    reason: end.reason,
+    ended_at: end.ended_at,
+    recorded_at: end.recorded_at,
+    detail: end.detail,
+  };
+}
+
+/**
+ * Consent granted or revoked for a patient reference, answered with the
+ * patient's state. The reference is kept only as its hash.
+ */
+async function handleConsent(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("the body is not a consent");
+  if (typeof body.patient_ref !== "string" || body.patient_ref.trim() === "") throw badRequest("patient_ref is required");
+  if (body.state !== "granted" && body.state !== "revoked") throw badRequest("state must be granted or revoked");
+  const channel = body.channel ?? null;
+  if (channel !== null && !CHANNELS.has(channel)) throw badRequest("channel is invalid");
+  const at = body.at ?? null;
+  if (at !== null && !isRfc3339DateTime(at)) throw badRequest("at must be RFC 3339");
+  const hash = sha256(body.patient_ref.trim());
+  // As on the API, one state per patient: another state than the one on file
+  // moves it, stamped with the request's `at` (now by default) whether or not
+  // that is earlier than the stamp on file; the same state writes nothing.
+  // The channel says where the consent was given; it never keys the state.
+  const onFile = consents.get(hash);
+  const recorded = onFile?.state === body.state ? onFile : { state: body.state, at: at === null ? now() : isoOf(at) };
+  consents.set(hash, recorded);
+  console.log(recorded === onFile ? `consent unchanged state=${recorded.state}` : `consent recorded state=${recorded.state} channel=${channel ?? "-"}`);
+  send(res, 200, {
+    application_id: APPLICATION_ID,
+    patient_ref_hash: hash,
+    consent_state: recorded.state,
+    consent_changed_at: recorded.at,
+    opted_out: false,
+    opted_out_changed_at: null,
+    opted_out_source: null,
+    last_contact_at: null,
+    frequency: null,
+    events: [],
+  });
+}
+
+/**
+ * Why a voice turn is blocked for consent, with GOVERN_MOCK_REQUIRE_CONSENT=true;
+ * null when it is not: another channel or audience, no patient reference, a
+ * turn that carries the patient's words, or a granted consent on record for
+ * the patient. The requirement is the channel's; the consent is the
+ * patient's, one state whatever channel it was recorded on.
+ */
+function consentStop(body, inboundContent) {
+  if (!REQUIRE_CONSENT || body.channel !== "voice" || body.audience !== "patient" || inboundContent !== null) return null;
+  if (typeof body.patient_ref !== "string" || body.patient_ref.trim() === "") return null;
+  const consent = consents.get(sha256(body.patient_ref.trim()));
+  if (consent?.state === "granted") return null;
+  return consent?.state === "revoked" ? "consent_revoked" : "consent_missing";
+}
+
+/**
  * Moves a decision's creation back in time, standing in for a decision an
  * earlier process made. Body: { "ms": <milliseconds> }.
  */
@@ -1004,6 +1323,8 @@ function handleState(res) {
     decisions: [...decisions.values()].map(view),
     disclosures: [...disclosures.values()],
     handoffs: [...handoffs.values()],
+    ends: [...ends.values()],
+    consents: consents.size,
   });
 }
 
@@ -1016,6 +1337,8 @@ function handleReset(res) {
   originals.clear();
   disclosures.clear();
   handoffs.clear();
+  ends.clear();
+  consents.clear();
   send(res, 200, { ok: true });
 }
 
@@ -1050,11 +1373,15 @@ const server = createServer(async (req, res) => {
 
     if (method === "POST" && path === "/api/v1/govern/evaluate") return await handleEvaluate(req, res);
     if (method === "POST" && path === "/api/v1/govern/disclosures") return await handleDisclosure(req, res);
+    if (method === "POST" && path === "/api/v1/govern/patients/consent") return await handleConsent(req, res);
     if ((match = path.match(/^\/api\/v1\/govern\/decisions\/([^/]+)$/)) && method === "GET") {
-      return handleGetDecision(res, decodeURIComponent(match[1]));
+      return handleGetDecision(res, pathSegment(match[1]));
     }
     if ((match = path.match(/^\/api\/v1\/govern\/decisions\/([^/]+)\/outcome$/)) && method === "POST") {
-      return await handleOutcome(req, res, decodeURIComponent(match[1]));
+      return await handleOutcome(req, res, pathSegment(match[1]));
+    }
+    if (END_ROUTE && (match = path.match(/^\/api\/v1\/govern\/conversations\/([^/]+)\/end$/)) && method === "POST") {
+      return await handleEnd(req, res, pathSegment(match[1]));
     }
     return send(res, 404, errorBody("NOT_FOUND_ERROR", "not found"));
   } catch (error) {

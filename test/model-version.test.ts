@@ -229,3 +229,50 @@ describe("the LangChain adapters name the model", () => {
     expect(evaluateBody(calls)).toMatchObject({ model: "claude-sonnet-4-5", model_version: "claude-sonnet-4-5-20250929" });
   });
 });
+
+// ---------------------------------------------------------------------------
+// The client: model names read as the API reads an identifier
+// ---------------------------------------------------------------------------
+
+describe("evaluate reads model and modelVersion trimmed as the API trims them", () => {
+  const input = { conversationId: "conv-1", turnId: "turn-1", channel: "web_chat" as const, audience: "patient" as const, content: DRAFT };
+
+  it("model: sent trimmed, and dropped when blank once trimmed (U+0085 included), never refused", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    await govern.evaluate({ ...input, model: "\u0085 gpt-4o \u3000" });
+    await govern.evaluate({ ...input, turnId: "turn-2", model: "\u0085" });
+    await govern.evaluate({ ...input, turnId: "turn-3", model: "   " });
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model)).toEqual(["gpt-4o", undefined, undefined]);
+  });
+
+  it("modelVersion: sent trimmed, and dropped when blank once trimmed (U+0085 included), never refused", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    await govern.evaluate({ ...input, model: "gpt-4o", modelVersion: "\u0085 2024-08-06\n" });
+    await govern.evaluate({ ...input, turnId: "turn-2", model: "gpt-4o", modelVersion: "\u0085" });
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model_version)).toEqual(["2024-08-06", undefined]);
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model)).toEqual(["gpt-4o", "gpt-4o"]);
+  });
+
+  it("model: dropped when it carries a control character or is over 256 characters once trimmed, and the turn is still sent", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    await govern.evaluate({ ...input, model: "gpt\u00004o" });
+    await govern.evaluate({ ...input, turnId: "turn-2", model: "m".repeat(257) });
+    // 256 astral characters, padded with white space the API trims, are 256 characters.
+    const atBound = ` ${"\u{1F600}".repeat(256)}\u0085`;
+    await govern.evaluate({ ...input, turnId: "turn-3", model: atBound });
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model)).toEqual([undefined, undefined, "\u{1F600}".repeat(256)]);
+  });
+
+  it("modelVersion: dropped when it carries a control character or is over 256 characters once trimmed, and the model is still sent", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    await govern.evaluate({ ...input, model: "gpt-4o", modelVersion: "2024\n08\n06" });
+    await govern.evaluate({ ...input, turnId: "turn-2", model: "gpt-4o", modelVersion: "v".repeat(257) });
+    await govern.evaluate({ ...input, turnId: "turn-3", model: "gpt-4o", modelVersion: `${"v".repeat(256)}\n` });
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model_version)).toEqual([undefined, undefined, "v".repeat(256)]);
+    expect(calls.map((call) => (call.json as Record<string, unknown>).model)).toEqual(["gpt-4o", "gpt-4o", "gpt-4o"]);
+  });
+});

@@ -42,6 +42,7 @@ describe("the published export surface", () => {
       "GovernWebhookError",
       "IN_SESSION_CHANNELS",
       "MAX_CONVERSATION_ID_CHARS",
+      "MAX_IDENTIFIER_CHARS",
       "MAX_SUPERSEDES",
       "MAX_TURN_ID_CHARS",
       "MAX_TURN_REF_CHARS",
