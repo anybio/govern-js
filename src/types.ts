@@ -291,6 +291,29 @@ export type WireHandoffDetail = Omit<MaybeAbsent<Schemas["ExternalHandoffDetail"
 };
 /** A page of hand-offs; its `items` are `WireCareHandoff` rows. */
 export type WireHandoffList = Omit<Schemas["HandoffList"], "items"> & { items: WireCareHandoff[] };
+/**
+ * The end of a conversation, as `endConversation` sends it: the generated
+ * request, with `at` sent only when the caller gives one (the API then
+ * records the time it receives the end) and `detail` only when the caller
+ * gives one that is not blank.
+ */
+export type WireConversationEndRequest = Omit<Schemas["EndConversationRequest"], "at" | "detail"> & {
+  at?: string;
+  detail?: string;
+};
+/**
+ * The end of a conversation, as the API answers it on 201 and 200: the end
+ * on record, the generated `ConversationEndView` (`{ application_id,
+ * conversation_id, reason, ended_at, recorded_at, detail }`). The body is
+ * kept as sent, and empty when the API sent none, so every field is
+ * optional here, `reason` is any string and a field the document does not
+ * name is kept too. `endConversation` reads `reason` and `ended_at`, and
+ * falls back to what it sent for either one it cannot read.
+ */
+export interface WireConversationEnd extends Omit<Partial<Schemas["ConversationEndView"]>, "reason"> {
+  reason?: string;
+  [field: string]: unknown;
+}
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -393,8 +416,13 @@ export interface EvaluateInput {
   audience: Audience;
   /** The draft your AI produced. */
   content: string;
-  /** Your opaque patient identifier. The API stores only its SHA-256. */
-  patientRef?: string;
+  /**
+   * Your opaque patient identifier. The API stores only its SHA-256. Read
+   * trimmed, as the API reads it: blank, over 256 characters, or a control
+   * character is a `GovernConfigError` before anything is sent. `null` is
+   * none.
+   */
+  patientRef?: string | null;
   disclosure?: DisclosureAttachment;
   /** Free JSON, stored and never evaluated. Keep patient text out of it. */
   metadata?: Record<string, unknown>;
@@ -404,8 +432,10 @@ export interface EvaluateInput {
   inbound?: InboundMessage;
   /**
    * The model your application ran for this turn, as you would want a
-   * reviewer to read a period by (for example `gpt-4o`). Recorded as sent and
-   * counted in the observe report's `by_model`; never checked against anything.
+   * reviewer to read a period by (for example `gpt-4o`). Sent trimmed as the
+   * API trims it, and left out when blank, over 256 characters, or carrying a
+   * control character; recorded and counted in the observe report's
+   * `by_model`, never checked against anything.
    */
   model?: string;
   /** That model's version: the resolved snapshot the provider reported, when it reports one. Either may be sent without the other. */
@@ -541,6 +571,64 @@ export interface RecordDisclosureInput {
   /** When it was shown. Default: now. */
   at?: Date | string;
   signal?: AbortSignal;
+}
+
+/**
+ * How a conversation ended, as the application tells the record:
+ *
+ * - `completed`: it ran its course, and the session closed normally after
+ *   the assistant's last reply;
+ * - `abandoned`: the patient left, hanging up before the goodbye or while
+ *   their turn was still waiting for a reply;
+ * - `handed_off`: a person took it over, because the patient was routed to
+ *   a person or automation is paused for them;
+ * - `error`: the session was lost to a failure (a dropped connection, an
+ *   upstream error).
+ */
+export type ConversationEndReason = Schemas["ConversationEndReason"];
+
+export interface EndConversationInput {
+  reason: ConversationEndReason;
+  /**
+   * When the conversation ended: a Date or an RFC 3339 date-time string.
+   * Sent only when given; without one the API records the time it receives
+   * the end. `null` is none. No later than five minutes from now by the
+   * API's clock: the API refuses a later one with 422 (`code`
+   * `conversation_end_at_in_future`).
+   */
+  at?: Date | string | null;
+  /**
+   * A short note for your own reading of the record, such as the code of the
+   * failure that ended the session. Trimmed as the API trims it (Unicode
+   * white space at either end), it must be at most 200 characters, counted
+   * in code points, with no control characters; sent as given. Blank or
+   * white space only is none. Never patient text: nothing here is screened.
+   * `null` is none.
+   */
+  detail?: string | null;
+  signal?: AbortSignal;
+}
+
+/** The end of a conversation, as the API recorded it. */
+export interface ConversationEnd {
+  /**
+   * True when the API created the end on this request (`201`); false when it
+   * answered with an end already on record (`200`). After a transport retry
+   * (a first attempt that landed, its answer lost) this reads false although
+   * this call's earlier attempt recorded the end: the end is on record
+   * either way.
+   */
+  recorded: boolean;
+  /** The reason on record. */
+  reason: ConversationEndReason;
+  /**
+   * When the conversation ended, as recorded: the answer's `ended_at`, the
+   * first call's time on a repeat. When the answer carries none, the `at`
+   * sent, else this host's clock when the call was made.
+   */
+  endedAt: string;
+  /** The body as the API sent it; empty when it sent none. */
+  raw: WireConversationEnd;
 }
 
 export interface WaitForReleaseOptions {
@@ -804,7 +892,7 @@ export interface GuardContext {
   turnId?: string;
   channel: Channel;
   audience: Audience;
-  patientRef?: string;
+  patientRef?: string | null;
   disclosure?: DisclosureAttachment;
   metadata?: Record<string, unknown>;
   /** The patient's inbound message, for the red-flag screen. Requires `patientRef`. */
@@ -1013,7 +1101,11 @@ export interface SubmitTranscriptsInput {
   /**
    * Replays a previous submission instead of opening a second job. Defaulted
    * per call, so the transport's retries are one job; pass your own to make a
-   * resubmission from your own code one too.
+   * resubmission from your own code one too. The SDK trims Unicode white
+   * space from either end before sending, and the API reads what is sent.
+   * Once trimmed it must be visible ASCII (U+0020 to U+007E) and at most 256
+   * characters; anything else is a `GovernConfigError` before anything is
+   * sent.
    */
   idempotencyKey?: string;
   signal?: AbortSignal;
@@ -1042,9 +1134,12 @@ export interface PatientConsentInput {
   channel?: Channel;
   at?: Date | string;
   /**
-   * Replays this write instead of recording a second one. Defaulted per call,
-   * so the transport's retries are one write; pass your own to make a retry
-   * from your own code one too.
+   * Sent for your own correlation, defaulted per call. The API reads no
+   * idempotency key on this write: it is idempotent by state, so a retried
+   * write with the same state records nothing. The SDK trims Unicode white
+   * space from either end before sending; once trimmed it must be visible
+   * ASCII (U+0020 to U+007E) and at most 256 characters, and anything else is
+   * a `GovernConfigError` before anything is sent.
    */
   idempotencyKey?: string;
   signal?: AbortSignal;
@@ -1056,9 +1151,12 @@ export interface PatientOptOutInput {
   channel?: Channel;
   at?: Date | string;
   /**
-   * Replays this write instead of recording a second one. Defaulted per call,
-   * so the transport's retries are one write; pass your own to make a retry
-   * from your own code one too.
+   * Sent for your own correlation, defaulted per call. The API reads no
+   * idempotency key on this write: it is idempotent by state, so a retried
+   * write with the same state records nothing. The SDK trims Unicode white
+   * space from either end before sending; once trimmed it must be visible
+   * ASCII (U+0020 to U+007E) and at most 256 characters, and anything else is
+   * a `GovernConfigError` before anything is sent.
    */
   idempotencyKey?: string;
   signal?: AbortSignal;

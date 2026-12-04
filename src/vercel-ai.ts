@@ -55,7 +55,16 @@ import {
   type AdapterReport,
   type DeliveredText,
 } from "./adapters";
-import { Govern, requireRetryOf, requireTurnRef, supersedesOf, type GovernOptions } from "./client";
+import {
+  Govern,
+  requireConversationId,
+  requirePatientRef,
+  requireRetryOf,
+  requireTurnId,
+  requireTurnRef,
+  supersedesOf,
+  type GovernOptions,
+} from "./client";
 import { randomId } from "./crypto";
 import { GovernConfigError } from "./errors";
 import { requireAbortSignal } from "./signal";
@@ -80,15 +89,18 @@ export const PROVIDER_METADATA_KEY = "anybioGovern";
 
 /** What a caller may pass as `providerOptions.anybioGovern` on one call. */
 export interface GovernCallOptions {
-  conversationId?: string;
-  turnId?: string;
+  /** This call's conversation id, read where the option gives none. `null` is none. */
+  conversationId?: string | null;
+  /** This call's message id, read where the option gives none. `null` is none. */
+  turnId?: string | null;
   /** The decision this call's turn retries. See `EvaluateInput.retryOf`. `null` is no retry. */
   retryOf?: string | null;
   /** Your stable reference for the patient turn. See `EvaluateInput.turnRef`. `null` is none. */
   turnRef?: string | null;
   /** The decisions this call's turn replaces. See `EvaluateInput.supersedes`. `null` is none. */
   supersedes?: string[] | null;
-  patientRef?: string;
+  /** This call's patient reference, read where the option gives none. `null` is none. */
+  patientRef?: string | null;
   metadata?: Record<string, unknown>;
   /**
    * Bounds the gate call for this call; see the `signal` option for what an
@@ -572,26 +584,45 @@ function resolveContext(
   model: { modelId?: unknown } | undefined,
 ): ResolvedContext {
   const perCall = readCallOptions(params);
-  const conversationId = resolve(options.conversationId, params) ?? perCall.conversationId;
-  if (!conversationId) {
+  // The option's value, else the call's, checked before the model runs and
+  // named by where it came from. `null` is none.
+  const optionConversationId = resolve(options.conversationId, params);
+  const conversationId = optionConversationId ?? perCall.conversationId;
+  // None given. Any other value, a string or not, is checked below and named by its source.
+  if (conversationId === undefined) {
     throw new GovernConfigError(
       "withGovern: a conversationId is required. Pass `conversationId` in the middleware options or `providerOptions.anybioGovern.conversationId` on the call.",
     );
   }
-  const turnId = resolve(options.turnId, params) ?? perCall.turnId ?? randomId();
+  requireConversationId(
+    conversationId,
+    optionConversationId != null ? "withGovern: `conversationId`" : "withGovern: `providerOptions.anybioGovern.conversationId`",
+  );
+  const optionTurnId = resolve(options.turnId, params);
+  const givenTurnId = optionTurnId ?? perCall.turnId;
+  if (givenTurnId !== undefined) {
+    requireTurnId(givenTurnId, optionTurnId != null ? "withGovern: `turnId`" : "withGovern: `providerOptions.anybioGovern.turnId`");
+  }
+  const turnId = givenTurnId ?? randomId();
   // Before the model runs, as the conversation id is. `null` is none.
   const retryOf = perCall.retryOf ?? undefined;
   if (retryOf !== undefined) requireRetryOf(retryOf, "withGovern: `providerOptions.anybioGovern.retryOf`");
   const turnRef = perCall.turnRef ?? undefined;
   if (turnRef !== undefined) requireTurnRef(turnRef, "withGovern: `providerOptions.anybioGovern.turnRef`");
   const supersedes = supersedesOf(perCall.supersedes, "withGovern: `providerOptions.anybioGovern.supersedes`");
+  // The option's value, else the call's, named by where it came from.
+  const optionPatientRef = resolve(options.patientRef, params);
+  const patientRef = optionPatientRef ?? perCall.patientRef;
+  if (patientRef !== undefined) {
+    requirePatientRef(patientRef, optionPatientRef != null ? "withGovern: `patientRef`" : "withGovern: `providerOptions.anybioGovern.patientRef`");
+  }
   return {
     conversationId,
     turnId,
     retryOf,
     turnRef,
     supersedes,
-    patientRef: resolve(options.patientRef, params) ?? perCall.patientRef,
+    patientRef,
     metadata: resolve(options.metadata, params) ?? perCall.metadata,
     inbound: options.inbound?.(params),
     model: nonBlank(resolve(options.model, params)) ?? nonBlank(model?.modelId),
@@ -617,13 +648,13 @@ function readCallOptions(params: LanguageModelCallOptions): GovernCallOptions {
   const raw = params.providerOptions?.[PROVIDER_OPTIONS_KEY];
   if (!raw || typeof raw !== "object") return {};
   const out: GovernCallOptions = {};
-  if (typeof raw.conversationId === "string") out.conversationId = raw.conversationId;
-  if (typeof raw.turnId === "string") out.turnId = raw.turnId;
   // Checked in `resolveContext`, before the model runs. `null` is none.
+  if (raw.conversationId !== undefined && raw.conversationId !== null) out.conversationId = raw.conversationId as string;
+  if (raw.turnId !== undefined && raw.turnId !== null) out.turnId = raw.turnId as string;
   if (raw.retryOf !== undefined && raw.retryOf !== null) out.retryOf = raw.retryOf as string;
   if (raw.turnRef !== undefined && raw.turnRef !== null) out.turnRef = raw.turnRef as string;
   if (raw.supersedes !== undefined && raw.supersedes !== null) out.supersedes = raw.supersedes as string[];
-  if (typeof raw.patientRef === "string") out.patientRef = raw.patientRef;
+  if (raw.patientRef !== undefined && raw.patientRef !== null) out.patientRef = raw.patientRef as string;
   if (raw.metadata && typeof raw.metadata === "object" && !Array.isArray(raw.metadata)) {
     out.metadata = raw.metadata as Record<string, unknown>;
   }

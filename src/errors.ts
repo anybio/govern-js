@@ -36,6 +36,16 @@ export class GovernApiError extends GovernError {
   readonly status: number;
   /** The server's machine-readable error kind (for example `BAD_REQUEST_ERROR`), when it sent one. */
   readonly kind: string | null;
+  /**
+   * The server's machine-readable code for this refusal, when it sent one:
+   * a token of letters, digits, `_`, `.`, `:` and `-`, at most 100
+   * characters, and null for anything else. The end of a conversation
+   * (`endConversation`) answers `conversation_end_conflict` (409),
+   * `conversation_not_found` (404) and `conversation_end_at_in_future`
+   * (422, an `at` later than five minutes from now). Safe to log. Not part
+   * of `.message`.
+   */
+  readonly code: string | null;
   /** Whether the SDK considered the failure retryable (429 and 5xx). */
   readonly retryable: boolean;
   /** Milliseconds the server asked us to wait, from `Retry-After`, when it sent one. */
@@ -54,6 +64,8 @@ export class GovernApiError extends GovernError {
   constructor(input: {
     status: number;
     kind: string | null;
+    /** Absent is none. */
+    code?: string | null;
     serverMessage: string | null;
     retryable: boolean;
     retryAfterMs: number | null;
@@ -61,6 +73,7 @@ export class GovernApiError extends GovernError {
     super(`AnyBio Govern API responded ${input.status}${input.kind ? ` (${input.kind})` : ""}`);
     this.status = input.status;
     this.kind = input.kind;
+    this.code = input.code ?? null;
     this.retryable = input.retryable;
     this.retryAfterMs = input.retryAfterMs;
     this.serverMessage = input.serverMessage === null ? null : truncate(input.serverMessage);
@@ -70,8 +83,10 @@ export class GovernApiError extends GovernError {
 /**
  * 409: the resource changed under you (a stale `expectedVersion` on a
  * hand-off action, a `retryOf` or `supersedes` naming a decision that moved
- * on) or a different outcome event of the same kind is already recorded.
- * Refresh and decide again; the SDK does not retry it.
+ * on), a different outcome event of the same kind is already recorded, or
+ * the conversation already ended with a different reason (`code`
+ * `conversation_end_conflict`). Refresh and decide again; the SDK does not
+ * retry it.
  */
 export class GovernConflictError extends GovernApiError {
   override readonly name = "GovernConflictError";

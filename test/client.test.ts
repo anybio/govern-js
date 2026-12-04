@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { MAX_CONVERSATION_ID_CHARS, MAX_TURN_ID_CHARS } from "../src/client";
+import { MAX_CONVERSATION_ID_CHARS, MAX_IDENTIFIER_CHARS, MAX_TURN_ID_CHARS, MAX_TURN_REF_CHARS } from "../src/client";
 import { GovernApiError, GovernConfigError, GovernNetworkError } from "../src/errors";
 import {
   APPLICATION_ID,
@@ -187,6 +187,17 @@ describe("Govern.evaluate", () => {
     expect(calls[1]!.json).toMatchObject({ disclosure: { established: true, ref } });
   });
 
+  it("keeps the disclosure ref by the conversation id trimmed as the API trims it", async () => {
+    const ref = "govern:5f0e1d2c-3b4a-4968-8776-655443322110:conversation:conv-1:disclosure";
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    govern.rememberDisclosure(" conv-1\u0085", ref);
+    expect(govern.disclosureRef("conv-1")).toBe(ref);
+    expect(govern.disclosureRef("\u3000conv-1")).toBe(ref);
+    await govern.evaluate({ ...evaluateInput, conversationId: "conv-1\n" });
+    expect(calls[0]!.json).toMatchObject({ conversation_id: "conv-1\n", disclosure: { established: true, ref } });
+  });
+
   it("validates identifiers locally before any request", async () => {
     const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
     const govern = makeClient(fetch);
@@ -242,6 +253,168 @@ describe("Govern.evaluate", () => {
     expect(conversationId.length).toBe(MAX_CONVERSATION_ID_CHARS * 2);
     await govern.evaluate({ ...evaluateInput, conversationId });
     expect(calls).toHaveLength(1);
+  });
+
+  it("refuses a conversation id with a control character before any request, naming the field, and takes one the API trims", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    const draft = vi.fn(() => DRAFT);
+    const refusals = await Promise.all([
+      govern.evaluate({ ...evaluateInput, conversationId: "conv\n1" }).catch((e: unknown) => e),
+      govern.recordDisclosure({ conversationId: "conv\u00001", channel: "web_chat", textShown: "You are chatting with an AI assistant." }).catch((e: unknown) => e),
+      govern.guard(draft, { conversationId: "conv\u009f1", channel: "web_chat", audience: "patient" }).catch((e: unknown) => e),
+    ]);
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(GovernConfigError);
+      expect((error as Error).message).toMatch(/conversationId must not contain control characters/);
+    }
+    expect(draft).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    // A newline at either end is white space the API trims, not a control character it refuses.
+    await govern.evaluate({ ...evaluateInput, conversationId: "conv-1\n" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reads a conversation id trimmed as the API trims it, for blank and for its length alike", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    // U+0085 is Unicode white space, which the API trims and `String.prototype.trim` keeps.
+    const blank = await govern.evaluate({ ...evaluateInput, conversationId: "\u0085" }).catch((e: unknown) => e);
+    expect(blank).toBeInstanceOf(GovernConfigError);
+    expect((blank as Error).message).toMatch(/conversationId is required/);
+    expect(calls).toHaveLength(0);
+    const padded = `\u0085${"c".repeat(MAX_CONVERSATION_ID_CHARS)}`;
+    await govern.evaluate({ ...evaluateInput, conversationId: padded });
+    expect(calls).toHaveLength(1);
+    expect((calls[0]!.json as { conversation_id: string }).conversation_id).toBe(padded);
+  });
+
+  it("refuses a turn id with a control character before any request, naming the field", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    const draft = vi.fn(() => DRAFT);
+    const refusals = await Promise.all([
+      govern.evaluate({ ...evaluateInput, turnId: "turn\u00001" }).catch((e: unknown) => e),
+      govern.guard(draft, { conversationId: "conv-1", turnId: "turn\u007f1", channel: "web_chat", audience: "patient" }).catch((e: unknown) => e),
+    ]);
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(GovernConfigError);
+      expect((error as Error).message).toMatch(/turnId must not contain control characters/);
+    }
+    expect(draft).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses a turn reference with a control character before any request, naming the field", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    const draft = vi.fn(() => DRAFT);
+    const refusals = await Promise.all([
+      govern.evaluate({ ...evaluateInput, turnRef: "ref\n1" }).catch((e: unknown) => e),
+      govern.guard(draft, { conversationId: "conv-1", turnRef: "ref\u00851", channel: "web_chat", audience: "patient" }).catch((e: unknown) => e),
+    ]);
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(GovernConfigError);
+      expect((error as Error).message).toMatch(/turnRef must not contain control characters/);
+    }
+    expect(draft).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("reads a turn id and a turn reference trimmed as the API trims them, for blank and for length alike", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    // U+0085 is Unicode white space, which the API trims and `String.prototype.trim` keeps.
+    const blankTurnId = await govern.evaluate({ ...evaluateInput, turnId: "\u0085" }).catch((e: unknown) => e);
+    expect((blankTurnId as Error).message).toMatch(/turnId is required/);
+    const blankTurnRef = await govern.evaluate({ ...evaluateInput, turnRef: "\u0085" }).catch((e: unknown) => e);
+    expect((blankTurnRef as Error).message).toMatch(/turnRef is required/);
+    expect([blankTurnId, blankTurnRef].every((e) => e instanceof GovernConfigError)).toBe(true);
+    expect(calls).toHaveLength(0);
+    const turnId = `\u0085${"t".repeat(MAX_TURN_ID_CHARS)}`;
+    const turnRef = `\u0085${"r".repeat(MAX_TURN_REF_CHARS)}`;
+    await govern.evaluate({ ...evaluateInput, turnId, turnRef });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.json).toMatchObject({ turn_id: turnId, turn_ref: turnRef });
+  });
+
+  it("sends the trimmed turn id as Idempotency-Key, and no header when it holds a character outside visible ASCII", async () => {
+    // fetchMock builds real `Headers` from what the SDK passes, as fetch does: a value above U+00FF throws there.
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch, { maxRetries: 2 });
+    // U+2003 and U+3000 are white space the API trims, and above U+00FF.
+    await govern.evaluate({ ...evaluateInput, turnId: "\u2003turn-1\u3000" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers.get("idempotency-key")).toBe("turn-1");
+    expect((calls[0]!.json as { turn_id: string }).turn_id).toBe("\u2003turn-1\u3000");
+    // U+FEFF is neither white space nor a control character: it survives the trim, and no header can carry it.
+    // The body's turn_id still names the turn, and the call is not a network failure.
+    const result = await govern.guard(() => DRAFT, { conversationId: "conv-1", turnId: "\uFEFF", channel: "web_chat", audience: "patient" });
+    expect(result.degraded).toBe(false);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.headers.has("idempotency-key")).toBe(false);
+    expect((calls[1]!.json as { turn_id: string }).turn_id).toBe("\uFEFF");
+    // Latin-1 fits a header, but the API reads a header as visible ASCII and would ignore this one: none is sent.
+    await govern.evaluate({ ...evaluateInput, turnId: "café" });
+    expect(calls[2]!.headers.has("idempotency-key")).toBe(false);
+    expect((calls[2]!.json as { turn_id: string }).turn_id).toBe("café");
+    // A space inside is visible ASCII, and is sent.
+    await govern.evaluate({ ...evaluateInput, turnId: "turn 4" });
+    expect(calls[3]!.headers.get("idempotency-key")).toBe("turn 4");
+  });
+
+  it("refuses a blank patientRef or one with a control character before any request, on every method that takes one", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    const draft = vi.fn(() => DRAFT);
+    for (const [patientRef, message] of [
+      ["\u0085", /patientRef is required/],
+      ["   ", /patientRef is required/],
+      ["pt\n1", /patientRef must not contain control characters/],
+    ] as const) {
+      const refusals = await Promise.all([
+        govern.evaluate({ ...evaluateInput, patientRef }).catch((e: unknown) => e),
+        govern.guard(draft, { conversationId: "conv-1", patientRef, channel: "web_chat", audience: "patient" }).catch((e: unknown) => e),
+        govern.recordPatientConsent({ patientRef, state: "granted" }).catch((e: unknown) => e),
+        govern.recordPatientOptOut({ patientRef, optedOut: true }).catch((e: unknown) => e),
+        govern.getPatientState(patientRef).catch((e: unknown) => e),
+      ]);
+      for (const error of refusals) {
+        expect(error, JSON.stringify(patientRef)).toBeInstanceOf(GovernConfigError);
+        expect((error as Error).message).toMatch(message);
+      }
+    }
+    expect(draft).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    // `null` is none on evaluate, and a reference the API trims is sent as given.
+    await govern.evaluate({ ...evaluateInput, patientRef: null });
+    await govern.evaluate({ ...evaluateInput, turnId: "turn-2", patientRef: " pt-1\n" });
+    expect(calls.map((call) => (call.json as Record<string, unknown>).patient_ref)).toEqual([undefined, " pt-1\n"]);
+  });
+
+  it("refuses a patientRef over 256 characters before any request, counted on the trimmed value, on every method that takes one", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(200, decisionView()));
+    const govern = makeClient(fetch);
+    const draft = vi.fn(() => DRAFT);
+    const over = "p".repeat(MAX_IDENTIFIER_CHARS + 1);
+    const refusals = await Promise.all([
+      govern.evaluate({ ...evaluateInput, patientRef: over }).catch((e: unknown) => e),
+      govern.guard(draft, { conversationId: "conv-1", patientRef: over, channel: "web_chat", audience: "patient" }).catch((e: unknown) => e),
+      govern.recordPatientConsent({ patientRef: over, state: "granted" }).catch((e: unknown) => e),
+      govern.recordPatientOptOut({ patientRef: over, optedOut: true }).catch((e: unknown) => e),
+      govern.getPatientState(over).catch((e: unknown) => e),
+    ]);
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(GovernConfigError);
+      expect((error as Error).message).toMatch(/patientRef must be at most 256 characters/);
+    }
+    expect(draft).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    // 256 code points once trimmed is sent as given: white space the API trims at either end, astral characters one each.
+    const atBound = `\u0085${"\u{1F600}".repeat(MAX_IDENTIFIER_CHARS)} `;
+    await govern.evaluate({ ...evaluateInput, patientRef: atBound });
+    await govern.getPatientState(atBound);
+    expect(calls.map((call) => (call.json as Record<string, unknown>).patient_ref)).toEqual([atBound, atBound]);
   });
 
   it("guard checks the identifiers before the draft is generated", async () => {

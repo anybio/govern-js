@@ -6,15 +6,18 @@ import { randomId, sha256Hex } from "./crypto";
 import { GovernAbortError, GovernApiError, GovernConfigError, GovernConflictError, GovernReportError } from "./errors";
 import { send, type TransportConfig } from "./http";
 import { requireAbortSignal } from "./signal";
-import { MAX_SHORT_TEXT_CHARS, codePoints, shortTextFault, trimAsApi } from "./text";
+import { MAX_SHORT_TEXT_CHARS, codePoints, hasControlCharacter, isVisibleAscii, shortTextFault, trimAsApi } from "./text";
 import { timeValue } from "./time";
 import type {
   Audience,
   Channel,
+  ConversationEnd,
+  ConversationEndReason,
   Decision,
   DecisionVerdict,
   Disclosure,
   Draft,
+  EndConversationInput,
   EvaluateInput,
   GovernEvent,
   GuardContext,
@@ -45,6 +48,8 @@ import type {
   WaitForReleaseOptions,
   WebhookDeliveryQuery,
   WireConsentRequest,
+  WireConversationEnd,
+  WireConversationEndRequest,
   WireDecision,
   WireDisclosure,
   WireDisclosureRequest,
@@ -70,8 +75,12 @@ export const DEFAULT_HOLD_MESSAGE =
   "Thanks for your message. A person from our team will review it and follow up with you shortly.";
 
 /**
- * Turn ids starting with this are the API's own; a caller's `turnId` or
- * `Idempotency-Key` that starts with it is refused with a 400.
+ * Turn ids starting with this are the API's own. A caller's `turnId` that
+ * starts with it is refused with `GovernConfigError` before the SDK sends;
+ * the API answers 400 to one that reaches it another way, and to an
+ * `Idempotency-Key` that starts with it on evaluate, where the header must
+ * equal the turn id. A caller's `idempotencyKey` on `submitTranscripts`,
+ * `recordPatientConsent` and `recordPatientOptOut` is not checked for it.
  */
 export const RESERVED_TURN_ID_PREFIX = "govern:";
 /**
@@ -85,6 +94,12 @@ export const MAX_CONVERSATION_ID_CHARS = 187;
 export const MAX_TURN_ID_CHARS = 206;
 /** Longest `turnRef` the API accepts, in code points. */
 export const MAX_TURN_REF_CHARS = 128;
+/**
+ * Longest `patientRef`, `model`, `modelVersion` and caller-supplied
+ * `idempotencyKey` the API accepts, in code points, counted on the trimmed
+ * value.
+ */
+export const MAX_IDENTIFIER_CHARS = 256;
 /** Most decision ids one turn's `supersedes` may name. */
 export const MAX_SUPERSEDES = 8;
 
@@ -140,7 +155,15 @@ export const GOVERN_PATHS = {
   handoffContact: (id: string) => `/api/v1/govern/handoffs/${encodeURIComponent(id)}/contact-attempt`,
   handoffResolve: (id: string) => `/api/v1/govern/handoffs/${encodeURIComponent(id)}/resolve`,
   handoffResume: (id: string) => `/api/v1/govern/handoffs/${encodeURIComponent(id)}/resume`,
+  conversationEnd: (id: string) => `/api/v1/govern/conversations/${encodeURIComponent(id)}/end`,
 } as const;
+
+/** Longest `detail` on `endConversation`, in code points. */
+const MAX_END_DETAIL_CHARS = 200;
+/** The reasons `endConversation` sends: every `ConversationEndReason`, and nothing else (a missing or extra key fails the build). */
+export const END_REASONS: ReadonlySet<string> = new Set(
+  Object.keys({ completed: true, abandoned: true, handed_off: true, error: true } satisfies Record<ConversationEndReason, true>),
+);
 
 const KNOWN_VERDICTS: ReadonlySet<string> = new Set(["allow", "hold", "block", "route_to_human"]);
 
@@ -205,6 +228,8 @@ export class Govern {
   private readonly disclosureRefs = new BoundedMap<string, string>(10_000);
   /** Decision ids whose holding line this instance has already armed. */
   private readonly holdingLines = new BoundedMap<string, true>(10_000);
+  /** `endConversation` calls by conversation id: in flight, or answered. A call that failed is not kept. */
+  private readonly conversationEnds = new BoundedMap<string, Promise<ConversationEnd>>(10_000);
   /**
    * Outcome reports on the wire, each settling (never rejecting) when its
    * write is done. A report joins before anything of it is awaited, its hash
@@ -263,7 +288,9 @@ export class Govern {
     requireConversationId(input.conversationId);
     requireTurnId(input.turnId);
     requireText(input.content, "content");
-    // `null` is none, as `undefined` is, for all three.
+    // `null` is none, as `undefined` is, for these four.
+    const patientRef = input.patientRef ?? undefined;
+    if (patientRef !== undefined) requirePatientRef(patientRef);
     const retryOf = input.retryOf ?? undefined;
     if (retryOf !== undefined) requireRetryOf(retryOf);
     const turnRef = input.turnRef ?? undefined;
@@ -278,7 +305,7 @@ export class Govern {
       content: input.content,
     };
     if (this.applicationId) body.application_id = this.applicationId;
-    if (input.patientRef !== undefined) body.patient_ref = input.patientRef;
+    if (patientRef !== undefined) body.patient_ref = patientRef;
     if (disclosure) {
       body.disclosure = {};
       if (disclosure.established !== undefined) body.disclosure.established = disclosure.established;
@@ -292,12 +319,12 @@ export class Govern {
         received_at: isoString(input.inbound.receivedAt),
       };
     }
-    // Blank is absent: the API refuses a blank identifier with a 400, and a
-    // model name is never worth a refused turn.
-    const model = input.model?.trim();
-    if (model) body.model = model;
-    const modelVersion = input.modelVersion?.trim();
-    if (modelVersion) body.model_version = modelVersion;
+    // Trimmed as the API trims it. One the API would refuse with a 400 is
+    // left out (`modelName`): a model name is never worth a refused turn.
+    const model = modelName(input.model);
+    if (model !== undefined) body.model = model;
+    const modelVersion = modelName(input.modelVersion);
+    if (modelVersion !== undefined) body.model_version = modelVersion;
     if (retryOf !== undefined) body.retry_of = retryOf;
     if (turnRef !== undefined) body.turn_ref = turnRef;
     if (supersedes !== undefined) body.supersedes = [...supersedes];
@@ -305,7 +332,7 @@ export class Govern {
       method: "POST",
       path: GOVERN_PATHS.evaluate,
       body,
-      idempotencyKey: input.turnId,
+      idempotencyKey: turnIdHeader(input.turnId),
       signal: input.signal,
     });
     // A replayed turn whose outcome is already on record is closed: its
@@ -440,7 +467,7 @@ export class Govern {
       signal: input.signal,
     });
     const view = response.body;
-    this.disclosureRefs.set(input.conversationId, view.ref);
+    this.disclosureRefs.set(trimAsApi(input.conversationId), view.ref);
     return {
       ref: view.ref,
       applicationId: view.application_id,
@@ -451,6 +478,70 @@ export class Govern {
       created: response.status === 201,
       raw: view,
     };
+  }
+
+  /**
+   * Record how a conversation ended: `completed`, `abandoned`, `handed_off`
+   * or `error`. Without it the record reads a conversation that stopped as
+   * still open until its inactivity window passes, and cannot tell one the
+   * assistant completed from one the patient left or one the client lost.
+   * Call it once, when the session closes.
+   *
+   * The fields are checked before anything is sent (`GovernConfigError`
+   * naming the field): the reason; `at`, a valid time, sent only when given
+   * (without one the API records the time it receives the end); and
+   * `detail`, trimmed as the API trims it, at most 200 characters with no
+   * control characters, a blank one sent as none. How far ahead `at` may be
+   * is the API's check, against its own clock: an `at` later than five
+   * minutes from now is a 422, a `GovernApiError` with `code`
+   * `conversation_end_at_in_future`. The API records the first end and
+   * answers the same reason again with the end on record; a different
+   * reason is refused with 409, a `GovernConflictError` with `code`
+   * `conversation_end_conflict`. A conversation this application never
+   * evaluated is a 404, a `GovernApiError` with `code`
+   * `conversation_not_found`. None of these is retried.
+   *
+   * `recorded` is true when the API created the end on this request (201)
+   * and false when it answered with an end already on record (200). The
+   * transport retries a timeout or a 5xx with the same body, so when a first
+   * attempt landed and its answer was lost, the retry is answered 200 and
+   * `recorded` reads false although this call recorded the end. The end is
+   * on record either way, with the reason and `endedAt` returned: the
+   * answer's `ended_at`; when the answer carries none, the `at` sent, else
+   * this host's clock when the call was made.
+   *
+   * One call per conversation id per client: a later call, whatever its
+   * reason or its other fields, sends nothing and resolves with the first
+   * call's result, and an `error` event with `operation: "end_conversation"`
+   * says so. Only `conversationId` is checked on such a call. While the
+   * first call is in flight a later one shares its promise, and with it the
+   * first call's `signal`: an abort of the first rejects both with
+   * `GovernAbortError`. A first call that failed is not kept, so the
+   * conversation can be ended again. The memory is in process and bounded
+   * (the most recent 10,000 conversations). `flushReports` does not wait for
+   * this call: await it where the session closes.
+   */
+  async endConversation(conversationId: string, input: EndConversationInput): Promise<ConversationEnd> {
+    requireConversationId(conversationId);
+    // Keyed as the API keys the conversation: its id trimmed.
+    const key = trimAsApi(conversationId);
+    // The earlier call answers first: a later one is not checked beyond its id.
+    const first = this.conversationEnds.get(key);
+    if (first) {
+      this.onEvent?.({
+        type: "error",
+        operation: "end_conversation",
+        error: "endConversation was already called for this conversation in this client: nothing was sent, and the first call's result stands.",
+      });
+      return first;
+    }
+    const body = endBody(input);
+    const pending = this.postEnd(conversationId, body, new Date().toISOString(), input.signal);
+    this.conversationEnds.set(key, pending);
+    pending.catch(() => {
+      if (this.conversationEnds.get(key) === pending) this.conversationEnds.delete(key);
+    });
+    return pending;
   }
 
   /**
@@ -526,9 +617,10 @@ export class Govern {
   async guard(fn: () => Draft | Promise<Draft>, ctx: GuardContext): Promise<GuardResult> {
     // Before `fn`, so a draft is never generated for a turn the API would
     // refuse on its identifiers. `null` is none, as `undefined` is, for
-    // `retryOf`, `turnRef`, `supersedes` and both signals.
+    // `patientRef`, `retryOf`, `turnRef`, `supersedes` and both signals.
     requireConversationId(ctx.conversationId);
     if (ctx.turnId !== undefined) requireTurnId(ctx.turnId);
+    if (ctx.patientRef != null) requirePatientRef(ctx.patientRef);
     const retryOf = ctx.retryOf ?? undefined;
     if (retryOf !== undefined) requireRetryOf(retryOf);
     const turnRef = ctx.turnRef ?? undefined;
@@ -708,14 +800,14 @@ export class Govern {
     this.modes.set(channel, mode);
   }
 
-  /** The disclosure `ref` recorded for a conversation in this process, if any. */
+  /** The disclosure `ref` recorded for a conversation in this process, if any. The id is read trimmed, as the API reads it. */
   disclosureRef(conversationId: string): string | undefined {
-    return this.disclosureRefs.get(conversationId);
+    return this.disclosureRefs.get(conversationKey(conversationId));
   }
 
-  /** Seed a disclosure `ref` recorded elsewhere so it is attached to later evaluates. */
+  /** Seed a disclosure `ref` recorded elsewhere so it is attached to later evaluates. The id is read trimmed, as the API reads it. */
   rememberDisclosure(conversationId: string, ref: string): void {
-    this.disclosureRefs.set(conversationId, ref);
+    this.disclosureRefs.set(conversationKey(conversationId), ref);
   }
 
   // -------------------------------------------------------------------------
@@ -780,7 +872,7 @@ export class Govern {
 
   /** Record that the patient granted or revoked consent to be contacted. The reference travels in the body, never a URL. */
   async recordPatientConsent(input: PatientConsentInput): Promise<WirePatientState> {
-    requireText(input.patientRef, "patientRef");
+    requirePatientRef(input.patientRef);
     const body: WireConsentRequest = { patient_ref: input.patientRef, state: input.state };
     if (input.channel !== undefined) body.channel = input.channel;
     if (input.at !== undefined) body.at = isoString(input.at);
@@ -796,7 +888,7 @@ export class Govern {
 
   /** Record an opt-out (or, for an opt-out you recorded yourself, an opt back in). */
   async recordPatientOptOut(input: PatientOptOutInput): Promise<WirePatientState> {
-    requireText(input.patientRef, "patientRef");
+    requirePatientRef(input.patientRef);
     const body: WireOptOutRequest = { patient_ref: input.patientRef, opted_out: input.optedOut };
     if (input.channel !== undefined) body.channel = input.channel;
     if (input.at !== undefined) body.at = isoString(input.at);
@@ -812,7 +904,7 @@ export class Govern {
 
   /** The patient's consent, opt-out and frequency state. A POST so the reference stays out of the URL. */
   async getPatientState(patientRef: string, options: { signal?: AbortSignal } = {}): Promise<WirePatientState> {
-    requireText(patientRef, "patientRef");
+    requirePatientRef(patientRef);
     const response = await send<WirePatientState>(this.transport, {
       method: "POST",
       path: GOVERN_PATHS.patientState,
@@ -863,6 +955,27 @@ export class Govern {
     return this.read(toDecision(response.body, false), { arm: false });
   }
 
+  /**
+   * Post a checked end. A field the answer leaves out is read from what was
+   * sent; an `ended_at` with no `at` sent, from `calledAt` (this host's clock
+   * when the call was made).
+   */
+  private async postEnd(conversationId: string, body: WireConversationEndRequest, calledAt: string, signal: AbortSignal | undefined): Promise<ConversationEnd> {
+    const response = await send<WireConversationEnd | undefined>(this.transport, {
+      method: "POST",
+      path: GOVERN_PATHS.conversationEnd(conversationId),
+      body,
+      signal,
+    });
+    const raw: WireConversationEnd = response.body && typeof response.body === "object" ? response.body : {};
+    return {
+      recorded: response.status === 201,
+      reason: isEndReason(raw.reason) ? raw.reason : body.reason,
+      endedAt: typeof raw.ended_at === "string" ? raw.ended_at : (body.at ?? calledAt),
+      raw,
+    };
+  }
+
   /** Keep `work` in `reportsInFlight` until it settles, and hand it back unchanged. */
   private track<T>(work: Promise<T>): Promise<T> {
     const settled: Promise<void> = work.then(
@@ -875,7 +988,7 @@ export class Govern {
   }
 
   private disclosureAttachment(conversationId: string): { established: boolean; ref: string } | undefined {
-    const ref = this.disclosureRefs.get(conversationId);
+    const ref = this.disclosureRefs.get(trimAsApi(conversationId));
     return ref ? { established: true, ref } : undefined;
   }
 
@@ -1351,23 +1464,63 @@ function requireText(value: unknown, name: string): asserts value is string {
 }
 
 /**
- * A `conversationId` the API will accept: non-empty and inside
- * `MAX_CONVERSATION_ID_CHARS`.
+ * An identifier as the API reads one: a string, trimmed of Unicode white
+ * space at either end (`trimAsApi`), not blank, with no control character.
+ * Returns the trimmed value, which the caller's own bounds are counted on;
+ * the value itself is sent as given. Throws `GovernConfigError` naming the
+ * field.
+ */
+function apiIdentifier(value: unknown, name: string): string {
+  const trimmed = typeof value === "string" ? trimAsApi(value) : "";
+  if (trimmed === "") throw new GovernConfigError(`${name} is required and must be a non-empty string.`);
+  if (hasControlCharacter(trimmed)) throw new GovernConfigError(`${name} must not contain control characters.`);
+  return trimmed;
+}
+
+/**
+ * A `conversationId` the API will accept: trimmed as the API trims it, not
+ * blank, inside `MAX_CONVERSATION_ID_CHARS`, and free of control characters.
  *
  * Checked here, not left to the 400. `guard` degrades on a refused call, so
  * in enforce an identifier the API will not accept holds every turn of the
  * conversation; `isClientMisconfiguration` at least says that is the
  * caller's to fix, but it cannot say which field. A `GovernConfigError` names
  * the field, is re-thrown by `guard` and never degraded, and arrives before
- * the draft is generated.
+ * the draft is generated. Exported for the adapters, which check the value
+ * before the model runs.
  */
-function requireConversationId(value: unknown, name = "conversationId"): asserts value is string {
-  requireText(value, name);
-  if (codePoints(value.trim()) > MAX_CONVERSATION_ID_CHARS) {
+export function requireConversationId(value: unknown, name = "conversationId"): asserts value is string {
+  const trimmed = apiIdentifier(value, name);
+  if (codePoints(trimmed) > MAX_CONVERSATION_ID_CHARS) {
     throw new GovernConfigError(
       `${name} must be at most ${MAX_CONVERSATION_ID_CHARS} characters. The API composes the conversation's disclosure reference from it, and that reference is bounded.`,
     );
   }
+}
+
+/**
+ * A `patientRef` the API will accept: trimmed as the API trims it, not blank,
+ * inside `MAX_IDENTIFIER_CHARS` (256), and free of control characters. Sent
+ * as given. Exported for the adapters, which check the value before the
+ * model runs. Callers pass `null` as absent before they get here.
+ */
+export function requirePatientRef(value: unknown, name = "patientRef"): asserts value is string {
+  const trimmed = apiIdentifier(value, name);
+  if (codePoints(trimmed) > MAX_IDENTIFIER_CHARS) {
+    throw new GovernConfigError(`${name} must be at most ${MAX_IDENTIFIER_CHARS} characters.`);
+  }
+}
+
+/**
+ * A `model` or `modelVersion` as sent: trimmed as the API trims it, or
+ * undefined (not sent) when none was given or the API would refuse it:
+ * blank, over `MAX_IDENTIFIER_CHARS` (256), or carrying a control character.
+ */
+function modelName(value: string | null | undefined): string | undefined {
+  if (value == null) return undefined;
+  const trimmed = trimAsApi(value);
+  if (trimmed === "" || hasControlCharacter(trimmed) || codePoints(trimmed) > MAX_IDENTIFIER_CHARS) return undefined;
+  return trimmed;
 }
 
 /**
@@ -1384,15 +1537,16 @@ export function requireRetryOf(value: unknown, name = "retryOf"): asserts value 
 }
 
 /**
- * A `turnRef` the API will accept: non-empty and inside
- * `MAX_TURN_REF_CHARS`. Refused here, before a draft is generated, for the
- * same reason as `requireConversationId`. Exported for the adapters, which
- * check a per-call value before the model runs. Callers pass `null` as
- * absent before they get here.
+ * A `turnRef` the API will accept: trimmed as the API trims it, not blank,
+ * inside `MAX_TURN_REF_CHARS`, and free of control characters. Refused here,
+ * before a draft is generated, for the same reason as
+ * `requireConversationId`. Exported for the adapters, which check a per-call
+ * value before the model runs. Callers pass `null` as absent before they get
+ * here.
  */
 export function requireTurnRef(value: unknown, name = "turnRef"): asserts value is string {
-  requireText(value, name);
-  if (codePoints(value) > MAX_TURN_REF_CHARS) {
+  const trimmed = apiIdentifier(value, name);
+  if (codePoints(trimmed) > MAX_TURN_REF_CHARS) {
     throw new GovernConfigError(`${name} must be at most ${MAX_TURN_REF_CHARS} characters.`);
   }
 }
@@ -1421,13 +1575,15 @@ export function supersedesOf(value: unknown, name = "supersedes"): string[] | un
 }
 
 /**
- * A `turnId` the API will accept: non-empty, outside the reserved prefix, and
- * inside `MAX_TURN_ID_CHARS`. Same reasoning as `requireConversationId`; the
- * value is also sent as `Idempotency-Key`, which carries the same rules.
+ * A `turnId` the API will accept: trimmed as the API trims it, not blank,
+ * outside the reserved prefix, inside `MAX_TURN_ID_CHARS`, and free of
+ * control characters. Same reasoning as `requireConversationId`; the value,
+ * trimmed, is also sent as `Idempotency-Key` when the API can read it as a
+ * header (`turnIdHeader`). Exported for the adapters, which check a given
+ * value before the model runs.
  */
-function requireTurnId(value: unknown, name = "turnId"): asserts value is string {
-  requireText(value, name);
-  const trimmed = value.trim();
+export function requireTurnId(value: unknown, name = "turnId"): asserts value is string {
+  const trimmed = apiIdentifier(value, name);
   if (trimmed.startsWith(RESERVED_TURN_ID_PREFIX)) {
     throw new GovernConfigError(
       `${name} must not start with "${RESERVED_TURN_ID_PREFIX}", which is reserved for the rows the API writes itself.`,
@@ -1440,17 +1596,57 @@ function requireTurnId(value: unknown, name = "turnId"): asserts value is string
   }
 }
 
+/** The key the in-client memories use for a conversation: its id trimmed as the API trims it. A value that is not a string is kept as given. */
+function conversationKey(conversationId: string): string {
+  return typeof conversationId === "string" ? trimAsApi(conversationId) : conversationId;
+}
+
 /**
- * The key a retried POST is replayed by: the caller's, or one for this call.
- *
- * The transport retries 5xx and timeouts, so a write without a key can land
- * twice from one call. A per-call default makes
- * every attempt of one call the same write, and leaves two deliberate calls
- * two writes. Blank is treated as absent, and the value is never in the API's
- * reserved `govern:` range.
+ * The `Idempotency-Key` for a turn: its id trimmed as the API trims it, which
+ * is what the API compares the header with. The API reads a header as
+ * visible ASCII (`isVisibleAscii`) and one with any other character as
+ * absent, so a turn id with any other is sent without one (`undefined`):
+ * `turn_id` in the body still names the turn, and the API compares the
+ * header only when it is present. A tab never gets here: `requireTurnId`
+ * refuses a control character.
  */
-function idempotencyKey(given: string | undefined): string {
-  return given?.trim() || randomId();
+function turnIdHeader(turnId: string): string | undefined {
+  const key = trimAsApi(turnId);
+  return isVisibleAscii(key) ? key : undefined;
+}
+
+/**
+ * The `Idempotency-Key` for a write: the caller's, with Unicode white space
+ * trimmed from either end, or one for this call.
+ *
+ * The transport retries 5xx and timeouts. The API replays a transcript batch
+ * by this key, so a per-call default makes every attempt of one call the one
+ * job, and leaves two deliberate calls two jobs. The API reads no key on a
+ * consent or opt-out write: those are idempotent by state, so a retried write
+ * with the same state records nothing, and the key is sent only for the
+ * caller's own correlation. `undefined`, `null` and blank are treated as
+ * absent; any other value that is not a string is refused with
+ * `GovernConfigError` naming the field, as `apiIdentifier` refuses one. On a
+ * transcript batch the API reads the key as sent, as an identifier, so on
+ * all three writes a caller's key with a tab or any other character outside
+ * visible ASCII (`isVisibleAscii`), or over `MAX_IDENTIFIER_CHARS`, is
+ * refused with `GovernConfigError` before sending. The default never starts
+ * with `govern:`.
+ */
+function idempotencyKey(given: unknown): string {
+  if (given === undefined || given === null) return randomId();
+  if (typeof given !== "string") {
+    throw new GovernConfigError("idempotencyKey must be a string, or left out for the per-call default.");
+  }
+  const key = trimAsApi(given);
+  if (key === "") return randomId();
+  if (!isVisibleAscii(key)) {
+    throw new GovernConfigError("idempotencyKey must be visible ASCII (U+0020 to U+007E).");
+  }
+  if (codePoints(key) > MAX_IDENTIFIER_CHARS) {
+    throw new GovernConfigError(`idempotencyKey must be at most ${MAX_IDENTIFIER_CHARS} characters.`);
+  }
+  return key;
 }
 
 /**
@@ -1588,6 +1784,50 @@ function checkOutcome(input: {
   }
   checkShortText(input.deliveryRef, "deliveryRef");
   checkShortText(input.reason, "reason");
+}
+
+/** A reason the API takes. */
+function isEndReason(value: unknown): value is ConversationEndReason {
+  return typeof value === "string" && END_REASONS.has(value);
+}
+
+/**
+ * The end of a conversation as it is sent, its fields checked first: a
+ * reason the API takes; a valid time, sent only when given; and a `detail`
+ * that, trimmed as the API trims it, is at most `MAX_END_DETAIL_CHARS` code
+ * points with no control characters, sent as given, or not at all when
+ * blank. `null` is none.
+ */
+function endBody(input: { reason?: unknown; at?: unknown; detail?: unknown } | null | undefined): WireConversationEndRequest {
+  if (!input || typeof input !== "object") {
+    throw new GovernConfigError("endConversation: pass `{ reason }`, with `at` and `detail` when you have them.");
+  }
+  if (!isEndReason(input.reason)) {
+    throw new GovernConfigError("endConversation: `reason` must be completed, abandoned, handed_off or error.");
+  }
+  const body: WireConversationEndRequest = { reason: input.reason };
+  const given = input.at ?? undefined;
+  if (given !== undefined) {
+    const at = timeValue(given);
+    if (at === undefined) {
+      throw new GovernConfigError("endConversation: `at` must be a valid Date or an RFC 3339 date-time string, such as 2026-09-16T10:00:00Z.");
+    }
+    body.at = at;
+  }
+  const detail = input.detail ?? undefined;
+  if (detail !== undefined) {
+    if (typeof detail !== "string") throw new GovernConfigError("endConversation: `detail` must be a string.");
+    const trimmed = trimAsApi(detail);
+    if (codePoints(trimmed) > MAX_END_DETAIL_CHARS) {
+      throw new GovernConfigError(`endConversation: \`detail\` must be at most ${MAX_END_DETAIL_CHARS} characters.`);
+    }
+    if (hasControlCharacter(trimmed)) {
+      throw new GovernConfigError("endConversation: `detail` must not contain control characters.");
+    }
+    // Blank is none: the API refuses a blank `detail` it is sent.
+    if (trimmed !== "") body.detail = detail;
+  }
+  return body;
 }
 
 /** The gate bound fired and the caller's own cancel did not. */

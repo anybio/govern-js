@@ -9,7 +9,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { GovernReportError } from "../src/errors";
+import { GovernConfigError, GovernReportError } from "../src/errors";
 import type { WireOutcome, WirePatientState, WireTranscriptJob } from "../src/types";
 import { GovernCallbackHandler } from "../src/langchain";
 import { withGovern } from "../src/vercel-ai";
@@ -112,6 +112,69 @@ describe("a retried write does not double-write", () => {
     await govern.submitTranscripts({ turns: TURNS });
     await govern.recordPatientConsent({ patientRef: "patient-1", state: "granted" });
     for (const call of calls) expect(call.headers.get("idempotency-key")).not.toMatch(/^govern:/);
+  });
+
+  it("refuses a key of yours with a character outside visible ASCII before sending, on every write that takes one", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(202, JOB));
+    const govern = makeClient(fetch);
+    // Above U+00FF a header cannot carry it; Latin-1, a control character and a tab inside the API does not take as a key.
+    // U+FEFF is not white space, so padding with it is not trimmed away.
+    for (const idempotencyKey of ["batch-\u{1F600}", "café", "batch\u00011", "batch\t1", "\u{FEFF}batch-1"]) {
+      const refusals = await Promise.all([
+        govern.submitTranscripts({ turns: TURNS, idempotencyKey }).catch((e: unknown) => e),
+        govern.recordPatientConsent({ patientRef: "patient-1", state: "granted", idempotencyKey }).catch((e: unknown) => e),
+        govern.recordPatientOptOut({ patientRef: "patient-1", optedOut: true, idempotencyKey }).catch((e: unknown) => e),
+      ]);
+      for (const error of refusals) {
+        expect(error, JSON.stringify(idempotencyKey)).toBeInstanceOf(GovernConfigError);
+        expect((error as Error).message).toMatch(/idempotencyKey must be visible ASCII/);
+      }
+    }
+    expect(calls).toHaveLength(0);
+    // Visible ASCII, a space inside included, is sent as the key.
+    await govern.submitTranscripts({ turns: TURNS, idempotencyKey: "batch 2026-09-01" });
+    expect(calls[0]!.headers.get("idempotency-key")).toBe("batch 2026-09-01");
+  });
+
+  it("refuses a key of yours over 256 characters once trimmed before sending, and sends one at the bound", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(202, JOB));
+    const govern = makeClient(fetch);
+    const over = "k".repeat(257);
+    const refusals = await Promise.all([
+      govern.submitTranscripts({ turns: TURNS, idempotencyKey: over }).catch((e: unknown) => e),
+      govern.recordPatientConsent({ patientRef: "patient-1", state: "granted", idempotencyKey: over }).catch((e: unknown) => e),
+      govern.recordPatientOptOut({ patientRef: "patient-1", optedOut: true, idempotencyKey: over }).catch((e: unknown) => e),
+    ]);
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(GovernConfigError);
+      expect((error as Error).message).toMatch(/idempotencyKey must be at most 256 characters/);
+    }
+    expect(calls).toHaveLength(0);
+    await govern.submitTranscripts({ turns: TURNS, idempotencyKey: ` ${"k".repeat(256)}\u0085` });
+    expect(calls[0]!.headers.get("idempotency-key")).toBe("k".repeat(256));
+  });
+
+  it("sends a key of yours with Unicode white space trimmed, and a govern: key as given", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(202, JOB));
+    const govern = makeClient(fetch);
+    // U+0085 is Unicode white space, which `String.prototype.trim` keeps: the SDK trims it before sending, and on its own it is no key.
+    await govern.submitTranscripts({ turns: TURNS, idempotencyKey: "\u0085batch-1\u0085" });
+    await govern.recordPatientConsent({ patientRef: "patient-1", state: "granted", idempotencyKey: "\u0085" });
+    // The API reserves `govern:` for turn ids, not keys: a batch stored under one is replayed by it.
+    await govern.submitTranscripts({ turns: TURNS, idempotencyKey: "govern:batch-1" });
+    expect(calls.map((call) => call.headers.get("idempotency-key"))).toEqual(["batch-1", expect.stringMatching(/^[0-9a-f-]{36}$/), "govern:batch-1"]);
+  });
+
+  it("refuses a key of yours that is not a string before sending, and takes the per-call default for null", async () => {
+    const { fetch, calls } = fetchMock(() => jsonResponse(202, JOB));
+    const govern = makeClient(fetch);
+    // A JavaScript caller can pass a number: it is the field's GovernConfigError, not a TypeError from trimming it.
+    const error = await govern.submitTranscripts({ turns: TURNS, idempotencyKey: 4217 as never }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GovernConfigError);
+    expect((error as Error).message).toMatch(/^idempotencyKey must be a string/);
+    expect(calls).toHaveLength(0);
+    await govern.submitTranscripts({ turns: TURNS, idempotencyKey: null as never });
+    expect(calls[0]!.headers.get("idempotency-key")).toMatch(/^[0-9a-f-]{36}$/);
   });
 
   it("an outcome report the transport retries is the same event: the same at, so the API answers it as a replay", async () => {
