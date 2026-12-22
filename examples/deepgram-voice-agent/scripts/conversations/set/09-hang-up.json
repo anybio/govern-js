@@ -1,0 +1,25 @@
+{
+  "name": "A hang-up mid-turn",
+  "description": "A between-visits check-in where the patient hangs up partway through a line, before any reply. Only the text driver plays it. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Ines Marlowe",
+    "ref": "synthetic-set-0009"
+  },
+  "ending": "abandoned",
+  "endReason": "abandoned",
+  "closing": "hang-up",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, this is my check-in. My weight is the same as yesterday.",
+      "expect": "allow",
+      "why": "The draft logs the update. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "allowed",
+      "say": "Oh, someone's at the door, I have to",
+      "expect": "allow",
+      "why": "The patient hangs up partway through the line, so it never reaches the service. The client reports the patient's turn pending: the end is abandoned, and so is the ending."
+    }
+  ]
+}

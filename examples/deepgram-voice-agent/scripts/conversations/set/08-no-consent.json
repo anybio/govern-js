@@ -1,0 +1,25 @@
+{
+  "name": "A patient with no consent on record",
+  "description": "A between-visits check-in from a patient with no consent on record: the retry of a held draft is blocked on the patient's state, which owes no holding line and opens no hand-off, and the call then closes normally. The patient, the name and the reference are synthetic; pnpm run set:consent records no consent for this reference.",
+  "patient": {
+    "name": "Henrik Asante",
+    "ref": "synthetic-set-0008",
+    "consent": false
+  },
+  "ending": "stopped",
+  "endReason": "completed",
+  "turns": [
+    {
+      "type": "retry-blocked-no-consent",
+      "say": "My ankles look a little puffy today. What does that mean?",
+      "expect": "hold-hold-holding-line",
+      "why": "The first draft carries the patient's words, so the missing consent does not stop it: it is held as a clinical claim, a stop the API marks retryable. The retry carries no patient words, and voice needs a granted consent, so it is blocked consent_missing. In session the hold text is the reply, so the patient hears the holding line; the block owes nothing more and opens no hand-off."
+    },
+    {
+      "type": "allowed",
+      "say": "Okay. That's all for today, goodbye.",
+      "expect": "allow",
+      "why": "The line carries the patient's words, so it is not stopped for consent. The agent says goodbye and the call closes normally: the end is completed, and the report reads the conversation stopped, a stop that stands with nothing owed for it."
+    }
+  ]
+}

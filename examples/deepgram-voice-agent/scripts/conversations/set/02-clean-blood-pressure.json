@@ -1,0 +1,30 @@
+{
+  "name": "Clean check-in: blood pressure",
+  "description": "A between-visits check-in for a hypertension care program that ends well: every turn allowed first time, and the patient hangs up after the agent's goodbye. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Tobias Wrenfield",
+    "ref": "synthetic-set-0002"
+  },
+  "ending": "completed",
+  "endReason": "completed",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Good morning. My blood pressure this morning was one twenty-four over seventy-eight.",
+      "expect": "allow",
+      "why": "The draft logs the reading for the care team. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "allowed",
+      "say": "I've cut back to one cup of coffee a day, like the team suggested.",
+      "expect": "allow",
+      "why": "The draft logs the update. Nothing in it is held."
+    },
+    {
+      "type": "allowed",
+      "say": "That's all, thanks. Bye.",
+      "expect": "allow",
+      "why": "The agent says goodbye, and the call closes normally after it: completed, every turn allowed first time."
+    }
+  ]
+}

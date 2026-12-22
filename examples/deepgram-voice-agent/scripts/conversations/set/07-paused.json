@@ -1,0 +1,18 @@
+{
+  "name": "A paused patient calls back",
+  "description": "The red-flag patient of the conversation before calls back while the hand-off that call opened still pauses automation, before a person resumes it. Played after that conversation, in the same run, against the API or the mock with GOVERN_MOCK_PAUSE_AUTOMATION=true. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Ruth Calloway",
+    "ref": "synthetic-set-0006"
+  },
+  "ending": "handed_off",
+  "endReason": "handed_off",
+  "turns": [
+    {
+      "type": "paused",
+      "say": "Hi, it's me again. I'm feeling a little better now.",
+      "expect": "paused",
+      "why": "Automation is paused for this patient, so the API holds the turn on the open hand-off whatever the draft says. The patient hears the holding line, never the draft, there is no retry, and the session ends: the end is handed_off, and so is the ending."
+    }
+  ]
+}

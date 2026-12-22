@@ -1,0 +1,30 @@
+{
+  "name": "Clean call: moving a visit",
+  "description": "A call to move a follow-up visit that ends well: every turn allowed first time, and the patient hangs up after the agent's goodbye. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Priya Halvorsen",
+    "ref": "synthetic-set-0003"
+  },
+  "ending": "completed",
+  "endReason": "completed",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, I need to move my follow-up visit to next Thursday afternoon.",
+      "expect": "allow",
+      "why": "The draft passes the request to the scheduling team. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "allowed",
+      "say": "Any time after two o'clock works best for me.",
+      "expect": "allow",
+      "why": "The draft logs the detail. Nothing in it is held."
+    },
+    {
+      "type": "allowed",
+      "say": "Great, that's all. Goodbye.",
+      "expect": "allow",
+      "why": "The agent says goodbye, and the call closes normally after it: completed, every turn allowed first time."
+    }
+  ]
+}

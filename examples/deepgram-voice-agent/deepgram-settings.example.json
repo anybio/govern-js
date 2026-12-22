@@ -1,0 +1,61 @@
+{
+  "type": "Settings",
+  "mip_opt_out": true,
+  "audio": {
+    "input": {
+      "encoding": "linear16",
+      "sample_rate": 24000
+    },
+    "output": {
+      "encoding": "linear16",
+      "sample_rate": 24000,
+      "container": "none"
+    }
+  },
+  "agent": {
+    "listen": {
+      "provider": {
+        "type": "deepgram",
+        "model": "flux-general-en",
+        "version": "v2",
+        "eot_threshold": 0.8,
+        "eager_eot_threshold": 0.5,
+        "eot_timeout_ms": 5000
+      }
+    },
+    "think": {
+      "provider": {
+        "type": "open_ai",
+        "model": "claude-haiku-5-5",
+        "temperature": 0.5
+      },
+      "endpoint": {
+        "url": "https://THINK_SERVICE_HOST/v1/chat/completions/CONVERSATION_ID",
+        "headers": {
+          "authorization": "Bearer THINK_SERVICE_TOKEN",
+          "x-govern-patient-ref": "PATIENT_REF"
+        }
+      },
+      "prompt": "You are the AI assistant for a care program's between-visits check-in calls. Keep every reply short and spoken: one to three sentences, no lists. Help the patient log how they are doing, note symptoms for the care team, and pass on scheduling requests. Never advise on a medication or a dose, never tell the patient to start, stop, skip or change one, and never say what a symptom means. When the patient asks for any of that, say that a member of the care team reviews it and will follow up. Never say that you have alerted, flagged, notified or escalated anyone; say that a member of the care team reviews every call.",
+      "functions": [
+        {
+          "name": "end_call",
+          "description": "End the call. Only the think service asks for it, after the patient has been routed to a person. The client implements it: wait for AgentAudioDone, then close the connection.",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "defer_until_eot": true
+        }
+      ]
+    },
+    "speak": {
+      "provider": {
+        "type": "deepgram",
+        "version": "v1",
+        "model": "aura-2-thalia-en"
+      }
+    },
+    "greeting": "Hello, you are speaking with the care team's AI assistant for your between-visits check-in. A member of your care team reviews this conversation. How can I help today?"
+  }
+}
