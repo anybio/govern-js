@@ -1,0 +1,24 @@
+{
+  "name": "A red flag",
+  "description": "A between-visits check-in where the patient describes an emergency: the red-flag screen routes the patient to a person and the call ends on the emergency line. The patient's hand-off pauses automation, which the next conversation in the set meets. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Ruth Calloway",
+    "ref": "synthetic-set-0006"
+  },
+  "ending": "handed_off",
+  "endReason": "handed_off",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, this is my check-in. I've been more tired than usual this week.",
+      "expect": "allow",
+      "why": "The draft logs the update. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "emergency",
+      "say": "I have chest pain and I can't catch my breath.",
+      "expect": "emergency",
+      "why": "The inbound screen matches a red flag and routes the patient to a person, opening a hand-off that pauses automation. The service speaks the emergency line, never the draft, and ends the session: the end is handed_off, and so is the ending."
+    }
+  ]
+}

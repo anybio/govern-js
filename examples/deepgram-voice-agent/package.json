@@ -1,0 +1,35 @@
+{
+  "name": "govern-example-deepgram-voice-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A governed think endpoint for a Deepgram voice agent: every reply is checked against the clinic's rules before it is spoken. Runs against the mock server with a scripted model.",
+  "scripts": {
+    "dev": "node dev.mjs",
+    "start": "tsx src/main.ts",
+    "mock": "node ../mock-server/server.mjs",
+    "drive": "tsx scripts/drive.ts",
+    "latency": "tsx scripts/latency.ts",
+    "set:consent": "tsx scripts/set-consent.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "call": "tsx scripts/call.ts",
+    "call:page": "tsx scripts/call-page.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "4.0.56",
+    "@anybio/govern": "link:../..",
+    "ai": "7.0.105"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "4.0.17",
+    "@types/node": "^22.19.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  },
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22"
+  }
+}

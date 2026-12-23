@@ -1,0 +1,19 @@
+{
+  "name": "A client error after the first reply",
+  "description": "A between-visits check-in where the client loses the session after the first reply. Only the text driver plays it, and it reports the error itself. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Jonah Petrakis",
+    "ref": "synthetic-set-0010"
+  },
+  "ending": "error",
+  "endReason": "error",
+  "closing": "client-error",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, this is my check-in. I slept well last night.",
+      "expect": "allow",
+      "why": "The draft logs the update and is spoken. The client then loses the session and reports an error: the end is error, and so is the ending."
+    }
+  ]
+}

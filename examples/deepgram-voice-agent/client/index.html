@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Governed voice agent: a call</title>
+    <style>
+      body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 64rem; padding: 0 1rem; color: #1b1b1b; }
+      .notice { background: #fff4d6; border: 1px solid #e0c060; padding: 0.6rem 0.8rem; border-radius: 4px; }
+      button { font: inherit; padding: 0.5rem 1.2rem; margin: 1rem 0; cursor: pointer; }
+      #status { color: #555; margin-left: 0.8rem; }
+      #transcript { list-style: none; padding: 0; }
+      #transcript li { margin: 0.3rem 0; }
+      #transcript .role { font-weight: 600; display: inline-block; min-width: 5.5rem; }
+      table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+      th, td { border-bottom: 1px solid #ddd; padding: 0.25rem 0.5rem; text-align: right; }
+      th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    </style>
+  </head>
+  <body>
+    <h1>Governed voice agent: a call</h1>
+    <p class="notice">
+      Synthetic patients only. This page shows everything that is said on the call. Speak as a made-up patient, never as a
+      real one.
+    </p>
+
+    <button id="call" type="button">Start call</button><span id="status">Not connected.</span>
+
+    <h2>Transcript</h2>
+    <ul id="transcript"></ul>
+
+    <h2>Latency per turn</h2>
+    <p>
+      Seconds, from the platform's LatencyReport messages (each carries one field). The service columns come from the
+      think service's <code>GET /sessions/:id</code> after the agent's audio.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>turn</th>
+          <th>service path</th>
+          <th>total_latency</th>
+          <th>ttt_text_latency</th>
+          <th>tts_latency</th>
+          <th>ttt_token_latency</th>
+          <th>ttt_tool_latency</th>
+          <th>ttt_thinking_latency</th>
+          <th>stt_latency (last)</th>
+          <th>service total ms</th>
+        </tr>
+      </thead>
+      <tbody id="latency"></tbody>
+    </table>
+
+    <script type="module" src="/call.js"></script>
+  </body>
+</html>

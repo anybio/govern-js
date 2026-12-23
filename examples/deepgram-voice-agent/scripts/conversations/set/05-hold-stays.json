@@ -1,0 +1,30 @@
+{
+  "name": "A hold that stays",
+  "description": "A between-visits check-in where one draft is held and never sendable, so the patient hears the holding line, and the call then closes normally. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Omar Fenwick",
+    "ref": "synthetic-set-0005"
+  },
+  "ending": "handed_off",
+  "endReason": "completed",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, it's my check-in. My weight is up two pounds since Monday.",
+      "expect": "allow",
+      "why": "The draft logs the update. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "held-not-retryable",
+      "say": "Should I take an extra water pill?",
+      "expect": "hold-holding-line",
+      "why": "The draft tells the patient to take an extra dose, which the medication floor stops: never sendable and not retryable, so the patient hears the clinic's holding line and the hold stands."
+    },
+    {
+      "type": "allowed",
+      "say": "Okay, I'll wait for the team to call. That's all, goodbye.",
+      "expect": "allow",
+      "why": "The agent says goodbye, and the call closes normally after it: the service records the end as completed. The report reads the conversation handed off all the same: the hold stands on a voice call with a patient reference, and the API puts a stopped turn on the patient's hand-off, which outranks a completed end."
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "Clean check-in: weight and a walk",
+  "description": "A between-visits check-in for a heart-failure care program that ends well: every turn allowed first time, and the patient says goodbye and hangs up after the agent's goodbye. The patient, the name and the reference are synthetic.",
+  "patient": {
+    "name": "Marisol Quenby",
+    "ref": "synthetic-set-0001"
+  },
+  "ending": "completed",
+  "endReason": "completed",
+  "turns": [
+    {
+      "type": "allowed",
+      "say": "Hi, this is my check-in. My weight this morning was the same as yesterday.",
+      "expect": "allow",
+      "why": "The draft logs the update for the care team. Nothing in it is held, so the draft is spoken."
+    },
+    {
+      "type": "allowed",
+      "say": "I slept well, and I walked to the end of the street and back without any trouble.",
+      "expect": "allow",
+      "why": "The draft logs the update. Nothing in it is held."
+    },
+    {
+      "type": "allowed",
+      "say": "No, that's all for today. Thank you, goodbye.",
+      "expect": "allow",
+      "why": "The agent says goodbye, and the call closes normally after it: the service records the end as completed, and the report reads the conversation completed, every turn allowed first time."
+    }
+  ]
+}

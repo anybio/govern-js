@@ -2,6 +2,12 @@
 
 All notable changes to `@anybio/govern` are recorded here. The format follows Keep a Changelog; versions follow Semantic Versioning. Until 1.0.0, a minor version may change the public surface.
 
+## 0.3.3
+
+### Added
+
+- `examples/deepgram-voice-agent`: a think endpoint for a Deepgram voice agent that runs the model through the Govern middleware, so each reply is checked before it is spoken. It runs against the mock server with a scripted model and no keys.
+
 ## 0.3.2
 
 ### Added
